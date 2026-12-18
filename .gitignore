@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/
+logs/*.log
+backtesting/data/
+backtesting/reports/*/trades.csv
+backtesting/reports/*/equity.csv
+*.sqlite
+*.sqlite-*
+.DS_Store

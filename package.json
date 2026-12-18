@@ -1,0 +1,35 @@
+{
+  "name": "ict-telegram-signal-bot",
+  "version": "1.0.0",
+  "description": "ICT XAUUSD automated Telegram signal bot (signal-only, no order execution)",
+  "main": "server.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
+    "test:unit": "node --test \"tests/unit/**/*.test.js\"",
+    "test:integration": "node --test --test-concurrency=1 \"tests/integration/**/*.test.js\"",
+    "backtest": "node backtesting/run-backtest.js",
+    "check:provider": "node scripts/check-provider.js"
+  },
+  "keywords": [
+    "ict",
+    "xauusd",
+    "gold",
+    "telegram",
+    "signals"
+  ],
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "express": "^5.3.0",
+    "luxon": "^3.7.2",
+    "pino": "^9.14.0",
+    "zod": "^3.25.76"
+  }
+}

@@ -1,0 +1,19 @@
+services:
+  ict-bot:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: ict-telegram-signal-bot
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      - DB_PATH=/data/ict-bot.sqlite
+    ports:
+      - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
+    volumes:
+      - ict_bot_data:/data
+      - ../config/news-blackouts.json:/app/config/news-blackouts.json:ro
+
+volumes:
+  ict_bot_data:

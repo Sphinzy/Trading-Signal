@@ -1,0 +1,15 @@
+{
+  "description": "High-impact USD economic events (UTC ISO timestamps). Populate weekly from Forex Factory / official calendars. When NEWS_FAIL_MODE=closed and this file is missing or malformed, new signals are blocked.",
+  "updatedAt": "2026-12-18T00:00:00Z",
+  "blackoutMinutesBefore": 30,
+  "blackoutMinutesAfter": 30,
+  "events": [
+    {
+      "id": "example-fomc-2027-01",
+      "title": "FOMC Rate Decision (example placeholder — verify official schedule)",
+      "currency": "USD",
+      "impact": "HIGH",
+      "time": "2027-01-27T19:00:00Z"
+    }
+  ]
+}
