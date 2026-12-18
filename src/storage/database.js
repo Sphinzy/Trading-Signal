@@ -2,33 +2,170 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { getLogger } = require('../utils/logger');
 
+const log = getLogger('database');
 const OPEN_STATUSES = ['ACTIVE', 'TRIGGERED', 'TP1_HIT', 'TP2_HIT'];
 
+let sqlModulePromise = null;
+
+function loadSqlJs() {
+  if (!sqlModulePromise) {
+    const initSqlJs = require('sql.js');
+    const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+    sqlModulePromise = initSqlJs({ locateFile: () => wasmPath });
+  }
+  return sqlModulePromise;
+}
+
+function normParams(params) {
+  return params.map((v) => (v === undefined ? null : v));
+}
+
+function tryCheckpointLegacyWal(resolved) {
+  const wal = `${resolved}-wal`;
+  if (!fs.existsSync(wal) || fs.statSync(wal).size === 0) return;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const legacy = new DatabaseSync(resolved);
+    try {
+      legacy.exec('PRAGMA busy_timeout = 2000; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;');
+    } finally {
+      legacy.close();
+    }
+  } catch (err) {
+    log.warn(
+      { dbPath: resolved, err: err.message },
+      'Found legacy SQLite -wal file; sql.js does not read -wal files. Checkpoint or remove -wal/-shm if migrating from Node 22+.'
+    );
+  }
+}
+
+function writeAtomic(resolved, bytes) {
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const tmp = `${resolved}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, Buffer.from(bytes));
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      fs.renameSync(tmp, resolved);
+      return;
+    } catch (err) {
+      if ((err.code === 'EPERM' || err.code === 'EBUSY') && attempt < 3) continue;
+      fs.copyFileSync(tmp, resolved);
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      return;
+    }
+  }
+}
+
 /**
- * SQLite persistence layer built on Node's built-in `node:sqlite` (Node >= 22.13).
- * Uses WAL mode, foreign keys, and versioned SQL migrations.
+ * SQLite persistence layer backed by `sql.js` (pure JS + WebAssembly SQLite 3).
+ * Works on Node.js >= 18 (including Node 19) with zero native C++ build tools.
+ * Persists atomically to disk on commit using a temp-file rename.
  */
 class Database {
-  constructor(dbPath = ':memory:') {
-    this.dbPath = dbPath;
+  static async open(dbPath = ':memory:') {
+    const SQL = await loadSqlJs();
+    let raw;
     if (dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+      const resolved = path.resolve(dbPath);
+      fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      if (fs.existsSync(resolved)) {
+        tryCheckpointLegacyWal(resolved);
+        const u8 = new Uint8Array(fs.readFileSync(resolved));
+        if (u8.length >= 20 && (u8[18] === 2 || u8[19] === 2)) {
+          u8[18] = 1;
+          u8[19] = 1;
+        }
+        raw = new SQL.Database(u8);
+      } else {
+        raw = new SQL.Database();
+      }
+    } else {
+      raw = new SQL.Database();
     }
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    return new Database(dbPath, raw);
+  }
+
+  constructor(dbPath, raw) {
+    if (!raw) {
+      throw new Error('Use "await Database.open(dbPath)" to initialize the database.');
+    }
+    this.dbPath = dbPath;
+    this.raw = raw;
+    this.closed = false;
+    this.dirty = false;
     this.txDepth = 0;
+
+    const markDirty = () => {
+      this.dirty = true;
+      if (this.txDepth === 0) this.persist();
+    };
+
+    // Thin compatibility wrapper matching better-sqlite3 / node:sqlite style.
+    this.db = {
+      exec: (sql) => {
+        this.raw.exec(sql);
+      },
+      prepare: (sql) => ({
+        get: (...params) => {
+          const stmt = this.raw.prepare(sql);
+          try {
+            if (params.length) stmt.bind(normParams(params));
+            return stmt.step() ? stmt.getAsObject() : undefined;
+          } finally {
+            stmt.free();
+          }
+        },
+        all: (...params) => {
+          const stmt = this.raw.prepare(sql);
+          try {
+            if (params.length) stmt.bind(normParams(params));
+            const rows = [];
+            while (stmt.step()) rows.push(stmt.getAsObject());
+            return rows;
+          } finally {
+            stmt.free();
+          }
+        },
+        run: (...params) => {
+          const stmt = this.raw.prepare(sql);
+          try {
+            stmt.run(params.length ? normParams(params) : undefined);
+            const changes = this.raw.getRowsModified();
+            const res = this.raw.exec('SELECT last_insert_rowid()');
+            const lastInsertRowid = res.length && res[0].values.length ? res[0].values[0][0] : 0;
+            markDirty();
+            return { changes, lastInsertRowid };
+          } finally {
+            stmt.free();
+          }
+        },
+      }),
+    };
+
+    this.raw.exec('PRAGMA foreign_keys = ON;');
     this.migrate();
+    if (this.dbPath !== ':memory:' && !fs.existsSync(path.resolve(this.dbPath))) {
+      this.dirty = true;
+      this.persist();
+    }
+  }
+
+  persist() {
+    if (this.dbPath === ':memory:' || this.closed || !this.dirty) return;
+    writeAtomic(path.resolve(this.dbPath), this.raw.export());
+    this.dirty = false;
   }
 
   close() {
+    if (this.closed) return;
     try {
-      if (this.dbPath !== ':memory:') this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch {
-      // ignore if already closing/read-only
+      this.persist();
+    } finally {
+      this.closed = true;
+      this.raw.close();
     }
-    this.db.close();
   }
 
   ping() {
@@ -37,7 +174,7 @@ class Database {
   }
 
   migrate() {
-    this.db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);');
+    this.raw.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);');
     const dir = path.join(__dirname, 'migrations');
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
     const applied = new Set(this.db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
@@ -45,7 +182,7 @@ class Database {
       if (applied.has(file)) continue;
       const sql = fs.readFileSync(path.join(dir, file), 'utf8');
       this.transaction(() => {
-        this.db.exec(sql);
+        this.raw.exec(sql);
         this.db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(file, Date.now());
       });
     }
@@ -56,16 +193,18 @@ class Database {
     const sp = `sp_${this.txDepth}`;
     this.txDepth++;
     try {
-      this.db.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
+      this.raw.exec(isOuter ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
       const res = fn();
-      this.db.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
+      this.raw.exec(isOuter ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
+      if (isOuter && this.dirty) this.persist();
       return res;
     } catch (err) {
       try {
-        this.db.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${sp}`);
+        this.raw.exec(isOuter ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${sp}`);
       } catch {
         // ignore rollback error
       }
+      if (isOuter) this.dirty = false;
       throw err;
     } finally {
       this.txDepth--;

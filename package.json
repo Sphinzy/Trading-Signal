@@ -2,17 +2,17 @@
   "name": "ict-telegram-signal-bot",
   "version": "1.0.0",
   "description": "ICT XAUUSD automated Telegram signal bot (signal-only, no order execution)",
-  "main": "server.js",
+  "main": "index.js",
   "type": "commonjs",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=18.13.0"
   },
   "scripts": {
-    "start": "node server.js",
-    "dev": "node --watch server.js",
-    "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
-    "test:unit": "node --test \"tests/unit/**/*.test.js\"",
-    "test:integration": "node --test --test-concurrency=1 \"tests/integration/**/*.test.js\"",
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node scripts/run-tests.js",
+    "test:unit": "node scripts/run-tests.js tests/unit",
+    "test:integration": "node scripts/run-tests.js tests/integration",
     "backtest": "node backtesting/run-backtest.js",
     "check:provider": "node scripts/check-provider.js"
   },
@@ -30,6 +30,7 @@
     "express": "^5.3.0",
     "luxon": "^3.7.2",
     "pino": "^9.14.0",
+    "sql.js": "^1.17.0",
     "zod": "^3.25.76"
   }
 }

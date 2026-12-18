@@ -11,4 +11,4 @@ if [ -f .env ]; then
   set +a
 fi
 
-exec node server.js
+exec node index.js

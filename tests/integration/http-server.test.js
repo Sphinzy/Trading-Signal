@@ -22,7 +22,7 @@ async function withServer(opts, fn) {
 }
 
 test('HTTP server exposes /health and guards /stats and /admin/test-telegram', async () => {
-  const db = new Database(':memory:');
+  const db = await Database.open(':memory:');
   try {
     const candleManager = { health: { M5: { status: 'FRESH', count: 200, lastClose: Date.now() - 5000 } }, isTradable: () => ({ ok: true, reasons: [] }) };
     const telegramBot = new TelegramBot({ dryRun: true });

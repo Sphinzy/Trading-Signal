@@ -32,7 +32,7 @@ async function start() {
     'starting ICT + SMC XAUUSD Telegram Signal Bot (signal-only)'
   );
 
-  const db = new Database(cfg.env.DB_PATH);
+  const db = await Database.open(cfg.env.DB_PATH);
   const marketData = createMarketData(cfg);
   const candleManager = new CandleManager({
     marketData,

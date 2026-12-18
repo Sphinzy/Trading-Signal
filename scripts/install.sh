@@ -8,7 +8,7 @@ APP_DIR="/opt/ict-telegram-signal-bot"
 ENV_FILE="/etc/ict-bot.env"
 SERVICE_USER="ictbot"
 
-if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'parseInt(process.versions.node,10)')" -lt 22 ]; then
+if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'parseInt(process.versions.node,10)')" -lt 18 ]; then
   echo "Installing Node.js 24 LTS..."
   curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
   apt-get install -y nodejs
@@ -19,7 +19,7 @@ if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 
 mkdir -p "$APP_DIR/data" "$APP_DIR/logs"
-cp -a server.js package.json package-lock.json .env.example src config scripts backtesting deploy "$APP_DIR/"
+cp -a index.js package.json package-lock.json .env.example src config scripts backtesting deploy "$APP_DIR/"
 cd "$APP_DIR"
 npm ci --omit=dev
 chown -R "$SERVICE_USER:$SERVICE_USER" "$APP_DIR"

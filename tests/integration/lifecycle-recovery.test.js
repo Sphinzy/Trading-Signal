@@ -23,7 +23,7 @@ const { Scheduler } = require('../../src/scheduler/scheduler');
 const MARKET = { symbol: 'XAUUSD', decimals: 2, pointSize: 0.01, defaultSpread: 0.25 };
 
 test('full pipeline creates exactly one signal and rejects duplicate replays', async () => {
-  const db = new Database(':memory:');
+  const db = await Database.open(':memory:');
   try {
     const sm = new SignalManager({ db, config: defaults, market: MARKET });
     const { asOfMs, candlesByTf } = buildBullishCEMScenario();
@@ -61,8 +61,8 @@ test('full pipeline creates exactly one signal and rejects duplicate replays', a
   }
 });
 
-test('database refuses to widen stop loss after publication', () => {
-  const db = new Database(':memory:');
+test('database refuses to widen stop loss after publication', async () => {
+  const db = await Database.open(':memory:');
   try {
     const sm = new SignalManager({ db, config: defaults, market: MARKET });
     const { asOfMs, candlesByTf } = buildBullishCEMScenario();
@@ -149,7 +149,7 @@ test('restart recovery replays missed M1 candles without duplicating Telegram me
   const { asOfMs, candlesByTf } = buildBullishCEMScenario();
   try {
     // ---- Run 1: create signal & send initial Telegram message ----
-    const db1 = new Database(tmpFile);
+    const db1 = await Database.open(tmpFile);
     const sm1 = new SignalManager({ db: db1, config: defaults, market: MARKET });
     const ctx = analyzeContext(candlesByTf, { asOfMs, config: defaults });
     sig = sm1.processStrategyOutput({ ctx, strategyOutput: new StrategyManager().evaluate(ctx, defaults) }).created[0];
@@ -158,7 +158,7 @@ test('restart recovery replays missed M1 candles without duplicating Telegram me
     db1.close();
 
     // ---- Run 2: restart, backfill missed M1 candles hitting entry + TP1 ----
-    const db2 = new Database(tmpFile);
+    const db2 = await Database.open(tmpFile);
     const sm2 = new SignalManager({ db: db2, config: defaults, market: MARKET });
     const missedM1 = [
       { time: asOfMs, open: sig.proximal + 2, high: sig.proximal + 2, low: sig.proximal - 0.1, close: sig.proximal + 1, complete: true },
@@ -185,7 +185,7 @@ test('restart recovery replays missed M1 candles without duplicating Telegram me
 
 test('Scheduler tick runs end-to-end with MockProvider and skips spread-too-wide setups', async () => {
   const { asOfMs, candlesByTf } = buildBullishCEMScenario();
-  const db = new Database(':memory:');
+  const db = await Database.open(':memory:');
   try {
     // Inject a huge spread on latest M5 bar -> must be rejected by G11
     const wideM5 = candlesByTf.M5.map((c, i) => (i === candlesByTf.M5.length - 1 ? { ...c, spread: 2.5 } : c));

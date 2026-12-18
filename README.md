@@ -30,7 +30,7 @@ An independent, deterministic, **signal-only** automated trading signal bot for 
   - Logical liquidity TP ladder (`TP1`, `TP2`, optional `TP3 = DOL`) with configurable partial closes (`50% / 30% / 20%`).
   - Daily limits: max 2 signals/day, max 1/window, `-2R` daily loss stop, 60-min post-stop cooldown, Sunday open block, Friday 12:00 NY cutoff, configured holidays, and JSON-backed high-impact USD news blackout filter (`fail-closed` by default).
 - **Persistence, Deduplication & Recovery (`src/storage/`, `src/telegram/`):**
-  - Built-in `node:sqlite` (Node `>= 22.13`, no native C++ compiler required) with WAL mode and SQL migrations.
+  - `sql.js` (pure JS + WebAssembly SQLite 3, no native C++ compiler required) with SQL migrations and atomic temp-file persistence on commit.
   - Deterministic SHA-1 setup `fingerprint` (`UNIQUE`) and `signal_events` / `outbox` `(signal_id, event_type)` `UNIQUE` constraints prevent duplicates across crashes and restarts.
   - Outbox dispatcher replies to the original Telegram message and marks rows `SENT` only after Telegram returns `ok: true`.
   - Restart recovery replays missed completed `M1` (or `M5`) candles in chronological order without re-sending previous notifications.
@@ -40,7 +40,7 @@ An independent, deterministic, **signal-only** automated trading signal bot for 
 
 ## Requirements
 
-- **Node.js `>= 22.13.0`** (tested on Node `24.16.0`; Node 24 LTS recommended for unflagged `node:sqlite`).
+- **Node.js `>= 18.13.0`** (compatible with Node 19 hosts; Node 20/22/24 LTS is still recommended for security updates since Node 19 is EOL).
 - npm `>= 10`.
 - A persistent filesystem (e.g., Ubuntu 22.04/24.04 VPS or Docker with a persistent volume) for SQLite.
 
@@ -297,5 +297,6 @@ docker compose -f deploy/docker-compose.yml up -d --build
 4. Keep `config/news-blackouts.json` updated weekly.
 5. Run with `DRY_RUN=true` on your VPS for at least 2 weeks and verify `/health`, `/ready`, logs, and Telegram payloads.
 6. Verify one test message via `POST /admin/test-telegram`, then switch `DRY_RUN=false`.
-#   T r a d i n g - S i g n a l  
+#   T r a d i n g - S i g n a l 
+ 
  

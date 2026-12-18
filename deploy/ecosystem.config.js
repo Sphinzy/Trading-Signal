@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'ict-signal-bot',
-      script: 'server.js',
+      script: 'index.js',
       cwd: '/opt/ict-telegram-signal-bot',
       instances: 1, // single instance required for SQLite + scheduler exclusivity
       autorestart: true,

@@ -87,7 +87,7 @@ test('SmcRunner creates [SMC] signal, deduplicates, isolates ICT daily stats, an
   assert.equal(raw.signal.entry, 2332);
   assert.equal(raw.signal.sl, 2318);
 
-  const db = new Database(':memory:');
+  const db = await Database.open(':memory:');
   const sent = [];
   const bot = new TelegramBot({
     token: 't', chatId: 'c', dryRun: false,
@@ -142,7 +142,7 @@ test('SmcRunner creates [SMC] signal, deduplicates, isolates ICT daily stats, an
 test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC, and ICT still emits [ICT]', async () => {
   // 1) SMC succeeds even when D1/H4 are absent
   const smc = buildBullishSMCSeries();
-  const db1 = new Database(':memory:');
+  const db1 = await Database.open(':memory:');
   try {
     const now = smc.asOfMs + 10_000;
     const mock = new MockProvider({ H1: smc.h1, M15: smc.m15, M5: smc.m5 });
@@ -167,7 +167,7 @@ test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC
 
   // 2) ICT succeeds even when H1 is absent
   const ict = buildBullishCEMScenario();
-  const db2 = new Database(':memory:');
+  const db2 = await Database.open(':memory:');
   try {
     const now = ict.asOfMs + 10_000;
     const mock = new MockProvider(ict.candlesByTf); // no H1
@@ -191,7 +191,7 @@ test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC
 });
 
 test('HTTP server exposes /, /tv-webhook/:secret ([SMC • WEBHOOK]), and /test-telegram/:secret', async () => {
-  const db = new Database(':memory:');
+  const db = await Database.open(':memory:');
   const sent = [];
   const bot = { sendMessage: async (text) => { sent.push(text); return { ok: true, messageId: 1, dryRun: true }; } };
   const cm = { health: {}, isTradable: () => ({ ok: true, reasons: [] }) };
