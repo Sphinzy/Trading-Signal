@@ -89,10 +89,13 @@ function createHttpApp({
       ok: true,
       service: 'ict-telegram-signal-bot',
       symbol: config.symbol,
+      storage: 'json',
       concepts,
       uptimeSec: Math.round(process.uptime()),
       marketClosed: isMarketClosed(now),
+      checkIntervalMinutes: scheduler?.checkIntervalMinutes ?? 1,
       lastTickAt: scheduler?.lastTickAt ? new Date(scheduler.lastTickAt).toISOString() : null,
+      nextRunAt: scheduler?.nextRunAt ? new Date(scheduler.nextRunAt).toISOString() : null,
       feeds,
     });
   });
@@ -113,6 +116,7 @@ function createHttpApp({
     res.status(ready ? 200 : 503).json({
       ready,
       dbOk,
+      storageOk: dbOk,
       marketClosed: closed,
       data: ictCheck,
       smcData: smcCheck,

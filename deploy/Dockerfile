@@ -16,7 +16,7 @@ USER node
 
 ENV NODE_ENV=production \
     PORT=3000 \
-    DB_PATH=/data/ict-bot.sqlite \
+    DATA_DIR=/data \
     DRY_RUN=true
 
 VOLUME ["/data"]

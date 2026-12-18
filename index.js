@@ -26,13 +26,15 @@ async function start() {
       dryRun: cfg.env.DRY_RUN,
       enableIct: cfg.env.ENABLE_ICT,
       enableSmc: cfg.env.ENABLE_SMC,
+      checkIntervalMinutes: cfg.env.CHECK_INTERVAL_MINUTES,
+      dataDir: cfg.env.DATA_DIR,
       publishMode: cfg.strategy.publishMode,
       rrCheckTarget: cfg.strategy.risk.rrCheckTarget,
     },
     'starting ICT + SMC XAUUSD Telegram Signal Bot (signal-only)'
   );
 
-  const db = await Database.open(cfg.env.DB_PATH);
+  const db = await Database.open(cfg.env.DATA_DIR);
   const marketData = createMarketData(cfg);
   const candleManager = new CandleManager({
     marketData,
@@ -74,6 +76,7 @@ async function start() {
     config: cfg.strategy,
     enableIct: cfg.env.ENABLE_ICT,
     enableSmc: cfg.env.ENABLE_SMC,
+    checkIntervalMinutes: cfg.env.CHECK_INTERVAL_MINUTES,
   });
 
   await scheduler.bootstrap();

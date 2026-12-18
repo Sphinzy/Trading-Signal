@@ -24,6 +24,7 @@ class Scheduler {
     now = () => Date.now(),
     enableIct = true,
     enableSmc = false,
+    checkIntervalMinutes = 1,
     requiredTfs = ['D1', 'H4', 'M15', 'M5'],
     smcRequiredTfs = ['H1', 'M15', 'M5'],
   }) {
@@ -37,6 +38,7 @@ class Scheduler {
     this.now = now;
     this.enableIct = Boolean(enableIct);
     this.enableSmc = Boolean(enableSmc && smcRunner);
+    this.checkIntervalMinutes = Math.max(1, Math.min(5, Number(checkIntervalMinutes) || 1));
     this.requiredTfs = requiredTfs;
     this.smcRequiredTfs = smcRequiredTfs;
     this.timer = null;
@@ -44,7 +46,18 @@ class Scheduler {
     this.stopped = false;
     this.lastM5Processed = Number(db.getState('last_m5_ms') || 0);
     this.lastTickAt = null;
+    this.nextRunAt = null;
     this.lastError = null;
+  }
+
+  /** Computes the next wall-clock tick aligned to `checkIntervalMinutes` + `closeGraceSec`. */
+  computeNextRun(fromMs = this.now()) {
+    const intervalMs = this.checkIntervalMinutes * 60_000;
+    const graceMs = (this.cfg.data.closeGraceSec || 5) * 1000;
+    const bucket = Math.floor(fromMs / intervalMs) * intervalMs;
+    let next = bucket + graceMs;
+    if (next <= fromMs) next += intervalMs;
+    return next;
   }
 
   allTimeframes() {
@@ -62,7 +75,9 @@ class Scheduler {
     }
     await this.cm.refresh(tfs);
     const snap = this.cm.snapshot(tfs);
-    for (const [tf, list] of Object.entries(snap)) this.db.upsertCandles(this.cfg.symbol, tf, list);
+    this.db.transaction(() => {
+      for (const [tf, list] of Object.entries(snap)) this.db.upsertCandles(this.cfg.symbol, tf, list);
+    });
     this.sm.recover(snap);
     await this.notifier.flush();
     log.info({ enableIct: this.enableIct, enableSmc: this.enableSmc, tfs }, 'scheduler bootstrap complete');
@@ -88,7 +103,8 @@ class Scheduler {
       if (openCount > 0) toRefresh.push('M1');
 
       const m5Bucket = Math.floor(now / tfMs('M5')) * tfMs('M5');
-      const isNewM5Window = forceAnalyze || m5Bucket > this.lastM5Processed;
+      const expectedLastM5Open = m5Bucket - tfMs('M5');
+      const isNewM5Window = forceAnalyze || expectedLastM5Open > this.lastM5Processed;
       if (isNewM5Window) {
         toRefresh.push('M5', 'M15');
         if (this.enableSmc) {
@@ -105,9 +121,11 @@ class Scheduler {
 
       if (!skipRefresh && toRefresh.length) {
         await this.cm.refresh(toRefresh);
-        for (const tf of toRefresh) {
-          this.db.upsertCandles(this.cfg.symbol, tf, this.cm.series(tf).slice(-50));
-        }
+        this.db.transaction(() => {
+          for (const tf of toRefresh) {
+            this.db.upsertCandles(this.cfg.symbol, tf, this.cm.series(tf).slice(-50));
+          }
+        });
       }
 
       const snap = this.cm.snapshot(['D1', 'H4', 'H1', 'M15', 'M5', 'M1']);
@@ -132,6 +150,7 @@ class Scheduler {
         }
 
         // Run ICT independently (isolated try/catch so an ICT error never stops SMC)
+        let ictSummary = null;
         if (this.enableIct && ctx) {
           try {
             const dataTradable = this.cm.isTradable(this.requiredTfs);
@@ -139,12 +158,21 @@ class Scheduler {
             const processed = this.sm.processStrategyOutput({ ctx, strategyOutput, dataTradable });
             result.created = processed.created;
             result.rejected = processed.rejected;
+            ictSummary = {
+              bias: ctx.dailyBias.bias,
+              session: ctx.tradableWindow?.name || null,
+              signals: processed.created.length,
+              reasons: processed.rejected.flatMap((r) => r.reasons).length
+                ? processed.rejected.flatMap((r) => r.reasons)
+                : strategyOutput.reports.filter((r) => r.noTradeReason).map((r) => `${r.strategy}:${r.noTradeReason}`),
+            };
           } catch (err) {
             log.error({ err: err.message }, 'ICT evaluation failed');
           }
         }
 
         // Run SMC independently (isolated try/catch so an SMC error never stops ICT)
+        let smcSummary = null;
         if (this.enableSmc) {
           try {
             const smcTradable = this.cm.isTradable(this.smcRequiredTfs);
@@ -156,6 +184,7 @@ class Scheduler {
               dataTradable: smcTradable,
             });
             result.smcCreated = smcRes.created;
+            smcSummary = { signal: smcRes.created ? smcRes.created.id : null, reason: smcRes.reason };
           } catch (err) {
             log.error({ err: err.message }, 'SMC evaluation failed');
           }
@@ -163,6 +192,16 @@ class Scheduler {
 
         this.lastM5Processed = latestM5.time;
         this.db.setState('last_m5_ms', latestM5.time, now);
+
+        log.info(
+          {
+            candleCloseUtc: new Date(asOfMs).toISOString(),
+            price: latestM5.close,
+            ict: ictSummary,
+            smc: smcSummary,
+          },
+          'M5 signal scan complete'
+        );
       } else if (openCount > 0) {
         const trackTf = snap.M1.length ? 'M1' : 'M5';
         result.trackedEvents = this.sm.trackCandles(snap[trackTf], { tf: trackTf });
@@ -170,7 +209,10 @@ class Scheduler {
 
       const trackSeries = snap.M1.length ? snap.M1 : snap.M5;
       if (trackSeries.length) {
-        this.db.setState('last_tracked_ms', trackSeries[trackSeries.length - 1].time, now);
+        const latestTrackTime = trackSeries[trackSeries.length - 1].time;
+        if (Number(this.db.getState('last_tracked_ms') || 0) !== latestTrackTime) {
+          this.db.setState('last_tracked_ms', latestTrackTime, now);
+        }
       }
 
       await this.notifier.flush();
@@ -185,15 +227,15 @@ class Scheduler {
     }
   }
 
-  /** Schedules next tick at `next M1 close + closeGraceSec`. */
+  /** Schedules next tick aligned to `checkIntervalMinutes` (1 or 5 min) + `closeGraceSec`. */
   start() {
     this.stopped = false;
     const scheduleNext = () => {
       if (this.stopped) return;
       const now = this.now();
-      const grace = (this.cfg.data.closeGraceSec || 5) * 1000;
-      const nextClose = Math.floor(now / 60_000) * 60_000 + 60_000 + grace;
-      const delay = Math.max(1000, nextClose - now);
+      const next = this.computeNextRun(now);
+      this.nextRunAt = next;
+      const delay = Math.max(500, next - now);
       this.timer = setTimeout(async () => {
         await this.tick();
         scheduleNext();
@@ -201,7 +243,10 @@ class Scheduler {
       if (this.timer.unref) this.timer.unref();
     };
     scheduleNext();
-    log.info('scheduler started');
+    log.info(
+      { checkIntervalMinutes: this.checkIntervalMinutes, nextRunAt: new Date(this.nextRunAt).toISOString() },
+      'scheduler started (tracking & catch-up every check interval; ICT/SMC scans on every closed M5 candle)'
+    );
   }
 
   stop() {

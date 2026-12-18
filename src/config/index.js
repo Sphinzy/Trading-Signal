@@ -14,6 +14,7 @@ const envSchema = z.object({
   SERVER_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   ENABLE_ICT: boolFromEnv.default(true),
   ENABLE_SMC: boolFromEnv.default(true),
+  CHECK_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(5).default(1),
   NODE_ENV: z.string().default('development'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   TELEGRAM_BOT_TOKEN: z.string().default(''),
@@ -32,7 +33,8 @@ const envSchema = z.object({
   DEFAULT_SPREAD: z.coerce.number().min(0).default(0.3),
   CSV_DATA_DIR: z.string().default('./backtesting/data'),
   DISPLAY_TIMEZONE: z.string().default('Asia/Bangkok'),
-  DB_PATH: z.string().default('./data/ict-bot.sqlite'),
+  DATA_DIR: z.string().default(''),
+  DB_PATH: z.string().default('./data'),
   DRY_RUN: boolFromEnv.default(true),
   RISK_PERCENT: z.coerce.number().positive().max(1, 'RISK_PERCENT may not exceed 1.0').default(0.5),
   NEWS_FILE: z.string().default('./config/news-blackouts.json'),
@@ -72,6 +74,9 @@ function loadConfig(rawEnv = process.env, overrides = {}) {
   }
   const env = parsed.data;
   if (env.SERVER_PORT) env.PORT = env.SERVER_PORT;
+  if (!env.DATA_DIR) {
+    env.DATA_DIR = /\.(sqlite|sqlite3|db)$/i.test(env.DB_PATH) ? path.dirname(env.DB_PATH) : env.DB_PATH || './data';
+  }
   if (!env.BIQUOTE_API_KEY && env.Biquote_api_key) {
     env.BIQUOTE_API_KEY = env.Biquote_api_key;
   }

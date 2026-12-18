@@ -30,7 +30,7 @@ An independent, deterministic, **signal-only** automated trading signal bot for 
   - Logical liquidity TP ladder (`TP1`, `TP2`, optional `TP3 = DOL`) with configurable partial closes (`50% / 30% / 20%`).
   - Daily limits: max 2 signals/day, max 1/window, `-2R` daily loss stop, 60-min post-stop cooldown, Sunday open block, Friday 12:00 NY cutoff, configured holidays, and JSON-backed high-impact USD news blackout filter (`fail-closed` by default).
 - **Persistence, Deduplication & Recovery (`src/storage/`, `src/telegram/`):**
-  - `sql.js` (pure JS + WebAssembly SQLite 3, no native C++ compiler required) with SQL migrations and atomic temp-file persistence on commit.
+  - Pure file-based JSON storage (`data/signals.json` and `data/state.json` — no SQLite/database required) with atomic temp-file writes and rollback on failed transactions.
   - Deterministic SHA-1 setup `fingerprint` (`UNIQUE`) and `signal_events` / `outbox` `(signal_id, event_type)` `UNIQUE` constraints prevent duplicates across crashes and restarts.
   - Outbox dispatcher replies to the original Telegram message and marks rows `SENT` only after Telegram returns `ok: true`.
   - Restart recovery replays missed completed `M1` (or `M5`) candles in chronological order without re-sending previous notifications.
@@ -75,6 +75,7 @@ npm start
 | `PORT` | No | `3000` | HTTP health/admin port (`SERVER_PORT` also honored) |
 | `ENABLE_ICT` | No | `true` | Run the ICT engine (`[ICT]` Telegram tag) |
 | `ENABLE_SMC` | No | `true` | Run the SMC Continuation engine (`[SMC]` Telegram tag) |
+| `CHECK_INTERVAL_MINUTES` | No | `1` | Scheduler tick interval (`1`–`5` min). Default `1` tracks open trades & retries late bars every minute, and scans ICT + SMC on every closed 5-minute candle. Set `5` to tick strictly every 5 minutes. |
 | `TELEGRAM_BOT_TOKEN` | When `DRY_RUN=false` | — | Dedicated Telegram bot token |
 | `TELEGRAM_CHAT_ID` | When `DRY_RUN=false` | — | Target channel/chat ID |
 | `WEBHOOK_SECRET` | Recommended | — | Shared secret for `x-admin-secret` header on `/stats`, `/signals`, `/admin/*` |
@@ -89,7 +90,7 @@ npm start
 | `POINT_SIZE` | No | `0.01` | Converts `spread_points` to USD |
 | `DEFAULT_SPREAD` | No | `0.30` | Fallback spread in USD when provider omits it |
 | `DISPLAY_TIMEZONE` | No | `Asia/Bangkok` | Secondary timezone displayed alongside New York time |
-| `DB_PATH` | No | `./data/ict-bot.sqlite` | SQLite file path |
+| `DATA_DIR` | No | `./data` | Folder holding `signals.json` and `state.json` (legacy `DB_PATH` also accepted) |
 | `DRY_RUN` | No | `true` | `true` logs Telegram payloads instead of sending |
 | `RISK_PERCENT` | No | `0.5` | Reference risk % shown in messages (max `1.0`) |
 | `NEWS_FILE` | No | `./config/news-blackouts.json` | High-impact USD news schedule |

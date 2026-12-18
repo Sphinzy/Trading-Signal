@@ -133,7 +133,6 @@ test('lifecycle: SL-first tie-break, TP1 -> BE -> CLOSED_BE, invalidation, expir
 
 test('restart recovery replays missed M1 candles without duplicating Telegram messages', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ict-bot-rec-'));
-  const tmpFile = path.join(tmpDir, 'bot.sqlite');
   const sent = [];
   const makeBot = () =>
     new TelegramBot({
@@ -149,7 +148,7 @@ test('restart recovery replays missed M1 candles without duplicating Telegram me
   const { asOfMs, candlesByTf } = buildBullishCEMScenario();
   try {
     // ---- Run 1: create signal & send initial Telegram message ----
-    const db1 = await Database.open(tmpFile);
+    const db1 = await Database.open(tmpDir);
     const sm1 = new SignalManager({ db: db1, config: defaults, market: MARKET });
     const ctx = analyzeContext(candlesByTf, { asOfMs, config: defaults });
     sig = sm1.processStrategyOutput({ ctx, strategyOutput: new StrategyManager().evaluate(ctx, defaults) }).created[0];
@@ -157,8 +156,13 @@ test('restart recovery replays missed M1 candles without duplicating Telegram me
     assert.equal(sent.length, 1);
     db1.close();
 
+    // Verify signals.json and state.json exist and are valid JSON
+    assert.equal(fs.existsSync(path.join(tmpDir, 'signals.json')), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'state.json')), true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, 'signals.json'), 'utf8')).signals.length, 1);
+
     // ---- Run 2: restart, backfill missed M1 candles hitting entry + TP1 ----
-    const db2 = await Database.open(tmpFile);
+    const db2 = await Database.open(tmpDir);
     const sm2 = new SignalManager({ db: db2, config: defaults, market: MARKET });
     const missedM1 = [
       { time: asOfMs, open: sig.proximal + 2, high: sig.proximal + 2, low: sig.proximal - 0.1, close: sig.proximal + 1, complete: true },
