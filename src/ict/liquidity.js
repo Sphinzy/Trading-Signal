@@ -97,12 +97,19 @@ function sessionHighLowPools(candles, window, source, labelPrefix, weights) {
   ];
 }
 
+function isUtcSundayStub(c, boundaryHourNY) {
+  // Biquote and similar UTC-aligned feeds emit a short Sunday 00:00Z bar (~1-2h of trading).
+  // NY-aligned Monday bars open Sunday 17:00 NY (== tradingDayStart) and are NOT stubs.
+  return new Date(c.time).getUTCDay() === 0 && c.time !== tradingDayStart(c.time, boundaryHourNY);
+}
+
 function previousPeriodPools(d1Candles, asOfMs, boundaryHourNY, weights) {
   const out = [];
   if (!d1Candles || !d1Candles.length) return out;
 
+  const fullDays = d1Candles.filter((c) => !isUtcSundayStub(c, boundaryHourNY));
   const curDay = tradingDayStart(asOfMs, boundaryHourNY);
-  const prevDayCandle = [...d1Candles].reverse().find((c) => c.time < curDay);
+  const prevDayCandle = [...fullDays].reverse().find((c) => c.time < curDay);
   if (prevDayCandle) {
     out.push(
       {
@@ -136,7 +143,7 @@ function previousPeriodPools(d1Candles, asOfMs, boundaryHourNY, weights) {
 
   const curWeek = tradingWeekStart(asOfMs, boundaryHourNY);
   const prevWeekStart = tradingWeekStart(curWeek - 24 * 3600_000, boundaryHourNY);
-  const prevWeekCandles = d1Candles.filter((c) => c.time >= prevWeekStart && c.time < curWeek);
+  const prevWeekCandles = fullDays.filter((c) => c.time >= prevWeekStart && c.time < curWeek);
   if (prevWeekCandles.length) {
     const pwh = Math.max(...prevWeekCandles.map((c) => c.high));
     const pwl = Math.min(...prevWeekCandles.map((c) => c.low));
@@ -303,21 +310,35 @@ function evaluatePoolsAndSweeps({ pools, evalCandles, tf = 'M5', atr = [], htfCa
   for (const raw of pools) {
     const pool = { ...raw };
 
-    // Pre-check historical tap before evalCandles window using M15/H4 candles if applicable
+    // Pre-check historical taps chronologically across D1 -> H4 -> M15 before evalCandles window
+    // so older HTF pools already traded through days ago are not left falsely UNTAPPED.
     if (pool.rangeType === 'ERL' && pool.formedAt < evalStart) {
-      const preSeries = htfCandlesByTf.M15?.length ? htfCandlesByTf.M15 : (htfCandlesByTf.H4 || []);
-      for (const c of preSeries) {
-        if (c.time < pool.formedAt || c.time >= evalStart) continue;
-        if (pool.side === 'SSL' && c.low < pool.price - minPen) {
-          pool.state = c.close <= pool.price - minPen ? 'RUN' : 'SWEPT';
-          break;
+      const m15 = htfCandlesByTf.M15 || [];
+      const h4 = htfCandlesByTf.H4 || [];
+      const d1 = htfCandlesByTf.D1 || [];
+      const m15Start = m15.length ? Math.min(m15[0].time, evalStart) : evalStart;
+      const h4Start = h4.length ? Math.min(h4[0].time, m15Start) : m15Start;
+
+      const scanSpan = (series, endExclusive) => {
+        for (const c of series) {
+          if (c.time < pool.formedAt || c.time >= endExclusive) continue;
+          if (pool.side === 'SSL' && c.low < pool.price - minPen) {
+            pool.state = c.close <= pool.price - minPen ? 'RUN' : 'SWEPT';
+            return true;
+          }
+          if (pool.side === 'BSL' && c.high > pool.price + minPen) {
+            pool.state = c.close >= pool.price + minPen ? 'RUN' : 'SWEPT';
+            return true;
+          }
         }
-        if (pool.side === 'BSL' && c.high > pool.price + minPen) {
-          pool.state = c.close >= pool.price + minPen ? 'RUN' : 'SWEPT';
-          break;
-        }
-      }
-      if (pool.state !== 'UNTAPPED') {
+        return false;
+      };
+
+      if (
+        (pool.formedAt < h4Start && scanSpan(d1, h4Start)) ||
+        (pool.formedAt < m15Start && scanSpan(h4, m15Start)) ||
+        scanSpan(m15, evalStart)
+      ) {
         updated.push(pool);
         continue;
       }

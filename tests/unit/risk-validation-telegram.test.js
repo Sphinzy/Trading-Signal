@@ -44,11 +44,12 @@ test('buildRiskPlan rejects SL too wide, SL too tight, and RR < 2.0', () => {
   assert.equal(tight.valid, false);
   assert.equal(tight.reason, 'SL_TOO_WIDE');
 
-  // Force a low RR pool at 1.5R above entry so RR(TP1) < 2.0
+  // Force a low RR pool at 1.5R above entry (with currentPrice below it) so RR(TP1) < 2.0
   const entry = candidate.entryZone.top + 0.25;
   const risk = entry - (candidate.structuralStopAnchor - 0.25);
   const ctxLowTp = {
     ...ctx,
+    currentPrice: entry + 0.5 * risk,
     pools: [
       { id: 'near', side: 'BSL', rangeType: 'ERL', source: 'ASIAN', label: 'Asian High', price: entry + 1.5 * risk, weight: 2, state: 'UNTAPPED' },
       ...ctx.pools,
@@ -57,6 +58,10 @@ test('buildRiskPlan rejects SL too wide, SL too tight, and RR < 2.0', () => {
   const lowRr = buildRiskPlan({ candidate, ctx: ctxLowTp, spread: 0.25, config: { ...defaults, risk: { ...defaults.risk, maxSlATR_M15: 6 } } });
   assert.equal(lowRr.valid, false);
   assert.equal(lowRr.reason, 'RR_BELOW_MINIMUM');
+
+  // Pending mode must skip any target already behind currentPrice (would immediately invalidate TP1_HIT_BEFORE_ENTRY)
+  const planAboveCur = buildRiskPlan({ candidate, ctx, spread: 0.25, config: defaults });
+  assert.ok(planAboveCur.targets[0].price > ctx.currentPrice);
 
   // With rrCheckTarget = FINAL, passes using further DOL target
   const okFinal = buildRiskPlan({

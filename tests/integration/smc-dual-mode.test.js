@@ -87,6 +87,18 @@ test('SmcRunner creates [SMC] signal, deduplicates, isolates ICT daily stats, an
   assert.equal(raw.signal.entry, 2332);
   assert.equal(raw.signal.sl, 2318);
 
+  // Stale retest (appending 4 extra non-retesting candles after retest) must be rejected instead of chasing late
+  const extraM5 = [
+    ...m5,
+    ...Array.from({ length: 4 }, (_, k) => ({
+      time: m5[m5.length - 1].time + (k + 1) * tfMs('M5'),
+      open: 2332 + k, high: 2333 + k, low: 2331 + k, close: 2332.5 + k, volume: 100, spread: 0.2, complete: true,
+    })),
+  ];
+  const stale = analyzeSMC({ h1, m15, m5: extraM5 });
+  assert.equal(stale.signal, null);
+  assert.equal(stale.reason, 'NO_FVG_RETEST');
+
   const db = await Database.open(':memory:');
   const sent = [];
   const bot = new TelegramBot({

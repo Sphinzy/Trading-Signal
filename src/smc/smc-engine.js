@@ -18,7 +18,7 @@ function withIso(candles) {
  *
  * @returns {{signal: object|null, reason: string|null, bias: string}}
  */
-function analyzeSMC({ h1, m15, m5, symbol = 'XAUUSD', decimals = 2 }) {
+function analyzeSMC({ h1, m15, m5, symbol = 'XAUUSD', decimals = 2, maxRetestAgeBars = 2 }) {
   if (!h1 || h1.length < 10) return { signal: null, reason: 'INSUFFICIENT_H1', bias: 'NEUTRAL' };
   if (!m15 || m15.length < 10) return { signal: null, reason: 'INSUFFICIENT_M15', bias: 'NEUTRAL' };
   if (!m5 || m5.length < 10) return { signal: null, reason: 'INSUFFICIENT_M5', bias: 'NEUTRAL' };
@@ -48,6 +48,7 @@ function analyzeSMC({ h1, m15, m5, symbol = 'XAUUSD', decimals = 2 }) {
   const fvg = detectFVG(m5Iso);
   const sweepTime = Date.parse(latestSweep.candleTime);
 
+  const minRetestIndex = Math.max(0, m5Iso.length - maxRetestAgeBars);
   const matchingRetest = [...fvg.retests].reverse().find((item) => {
     const correctDirection = isBuy
       ? item.type === 'BULLISH' && item.bullishCandle
@@ -55,6 +56,7 @@ function analyzeSMC({ h1, m15, m5, symbol = 'XAUUSD', decimals = 2 }) {
     const retestTime = Date.parse(item.retestTime);
     return (
       correctDirection &&
+      item.candleIndex >= minRetestIndex &&
       Number.isFinite(sweepTime) &&
       Number.isFinite(retestTime) &&
       retestTime > sweepTime

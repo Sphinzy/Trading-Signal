@@ -211,3 +211,40 @@ test('Scheduler tick runs end-to-end with MockProvider and skips spread-too-wide
     db.close();
   }
 });
+
+test('Scheduler performs one final tracking pass right after market close to resolve rollover time-stop', async () => {
+  const db = await Database.open(':memory:');
+  try {
+    const tOpen = ny('2026-12-16T03:15');
+    db.insertSignal({
+      id: 'XAU-ROLL-1', fingerprint: 'fp-roll-1', strategy: 'COMPLETE_ENTRY', strategyLabel: 'ICT Complete Entry Model',
+      symbol: 'XAUUSD', direction: 'BUY', timeframe: 'M5', session: 'LONDON_KZ', sessionLabel: 'London Kill Zone',
+      sessionStartMs: ny('2026-12-16T02:00'), sessionEndMs: ny('2026-12-16T05:00'), tradingDay: '2026-12-16',
+      windowKey: '2026-12-16:LONDON_KZ:COMPLETE_ENTRY', bias: 'BULLISH', biasStrength: 'STRONG',
+      zoneType: 'FVG', zoneTop: 100, zoneBottom: 98, proximal: 100, entryRef: 100, spread: 0.2,
+      sl: 95, effectiveSl: 95, riskDist: 5, tp1: 110, tp2: 120, tp3: null, rr1: 2, rr2: 4, rr3: null,
+      partials: [0.5, 0.5], moveSlToBeAfterTP1: true, riskPercent: 0.5, score: 80, quality: 'High',
+      checklist: [], status: 'TRIGGERED', tp1Hit: false, tp2Hit: false, tp3Hit: false,
+      createdAt: tOpen, triggeredAt: tOpen, expiresAt: ny('2026-12-16T05:30'),
+    });
+
+    const closeBar = { time: ny('2026-12-16T16:59'), open: 104, high: 105, low: 103, close: 105, complete: true };
+    const nowAfterClose = ny('2026-12-16T17:00') + 10_000; // inside 17:00-18:00 NY break (market closed)
+    const mock = new MockProvider({ M1: [closeBar], M5: [] });
+    const cm = new CandleManager({ marketData: new MarketData(mock, { sleep: async () => {}, maxRetries: 0 }), strategy: defaults, now: () => nowAfterClose });
+    const sm = new SignalManager({ db, config: defaults, market: MARKET });
+    const sched = new Scheduler({
+      candleManager: cm, signalManager: sm,
+      notifier: new NotificationManager({ db, bot: new TelegramBot({ dryRun: true }) }),
+      db, config: defaults, now: () => nowAfterClose,
+    });
+
+    const r1 = await sched.tick();
+    assert.equal(r1.reason, 'MARKET_CLOSED');
+    assert.equal(r1.trackedEvents.length, 1);
+    assert.equal(r1.trackedEvents[0].eventType, 'EXPIRED');
+    assert.equal(db.getSignal('XAU-ROLL-1').status, 'EXPIRED');
+  } finally {
+    db.close();
+  }
+});

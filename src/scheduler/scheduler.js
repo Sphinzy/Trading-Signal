@@ -95,8 +95,22 @@ class Scheduler {
       await this.notifier.flush();
 
       if (isMarketClosed(now)) {
+        // Perform one final tracking pass right after market close so open trades hitting
+        // SL/TP/rollover time-stop on the closing 16:55-17:00 NY candle resolve immediately.
+        const openWhileClosed = this.db.getOpenSignals().length;
+        const closedFlushDone = this.lastClosedTrackAt && now - this.lastClosedTrackAt < 45 * 60_000;
+        if (openWhileClosed > 0 && !closedFlushDone) {
+          if (!skipRefresh) await this.cm.refresh(['M1', 'M5']);
+          const snapClosed = this.cm.snapshot(['M1', 'M5']);
+          const trackTf = snapClosed.M1.length ? 'M1' : 'M5';
+          const events = this.sm.trackCandles(snapClosed[trackTf], { tf: trackTf });
+          this.lastClosedTrackAt = now;
+          await this.notifier.flush();
+          return { skipped: true, reason: 'MARKET_CLOSED', trackedEvents: events };
+        }
         return { skipped: true, reason: 'MARKET_CLOSED' };
       }
+      this.lastClosedTrackAt = null;
 
       const openCount = this.db.getOpenSignals().length;
       const toRefresh = [];
@@ -105,15 +119,16 @@ class Scheduler {
       const m5Bucket = Math.floor(now / tfMs('M5')) * tfMs('M5');
       const expectedLastM5Open = m5Bucket - tfMs('M5');
       const isNewM5Window = forceAnalyze || expectedLastM5Open > this.lastM5Processed;
+      const lastM5Close = this.lastM5Processed > 0 ? this.lastM5Processed + tfMs('M5') : 0;
       if (isNewM5Window) {
         toRefresh.push('M5', 'M15');
         if (this.enableSmc) {
-          const needH1 = !this.cm.series('H1').length || Math.floor(now / tfMs('H1')) !== Math.floor(this.lastM5Processed / tfMs('H1'));
+          const needH1 = !this.cm.series('H1').length || Math.floor(now / tfMs('H1')) !== Math.floor(lastM5Close / tfMs('H1'));
           if (needH1 || forceAnalyze) toRefresh.push('H1');
         }
         if (this.enableIct) {
-          const needH4 = !this.cm.series('H4').length || Math.floor(now / tfMs('H4')) !== Math.floor(this.lastM5Processed / tfMs('H4'));
-          const needD1 = !this.cm.series('D1').length || Math.floor(now / tfMs('D1')) !== Math.floor(this.lastM5Processed / tfMs('D1'));
+          const needH4 = !this.cm.series('H4').length || Math.floor(now / tfMs('H4')) !== Math.floor(lastM5Close / tfMs('H4'));
+          const needD1 = !this.cm.series('D1').length || Math.floor(now / tfMs('D1')) !== Math.floor(lastM5Close / tfMs('D1'));
           if (needH4 || forceAnalyze) toRefresh.push('H4');
           if (needD1 || forceAnalyze) toRefresh.push('D1');
         }

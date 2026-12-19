@@ -103,7 +103,7 @@ function analyzeContext(rawCandlesByTf, { asOfMs, config }) {
     evalCandles: candlesByTf[sweepTf],
     tf: sweepTf,
     atr: atrsByTf[sweepTf],
-    htfCandlesByTf: { M15: candlesByTf.M15, H4: candlesByTf.H4 },
+    htfCandlesByTf: { D1: candlesByTf.D1, H4: candlesByTf.H4, M15: candlesByTf.M15 },
     config,
   });
 

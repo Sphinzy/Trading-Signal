@@ -44,12 +44,15 @@ function buildRiskPlan({ candidate, ctx, spread, config, decimals = 2 }) {
   }
 
   // Collect untapped structural liquidity targets strictly beyond entryRef
+  // (and beyond currentPrice in PENDING mode so we never publish a signal whose TP1 was already exceeded).
   const minTpDist = (rcfg.minTpDistanceR ?? 1.0) * riskDist;
+  const curPrice = config.publishMode === 'PENDING' && Number.isFinite(ctx.currentPrice) ? ctx.currentPrice : null;
+  const pastCurrent = (p) => (curPrice == null ? true : isBuy ? p > curPrice : p < curPrice);
   const rawTargets = [];
 
   if (Number.isFinite(candidate.legExtreme)) {
     const d = isBuy ? candidate.legExtreme - entryRef : entryRef - candidate.legExtreme;
-    if (d >= minTpDist) {
+    if (d >= minTpDist && pastCurrent(candidate.legExtreme)) {
       rawTargets.push({
         price: candidate.legExtreme,
         label: isBuy ? 'Displacement High' : 'Displacement Low',
@@ -63,7 +66,7 @@ function buildRiskPlan({ candidate, ctx, spread, config, decimals = 2 }) {
   for (const p of ctx.pools || []) {
     if (p.state !== 'UNTAPPED' || !TP_SOURCES.has(p.source)) continue;
     const d = isBuy ? p.price - entryRef : entryRef - p.price;
-    if (d < minTpDist) continue;
+    if (d < minTpDist || !pastCurrent(p.price)) continue;
     rawTargets.push({
       price: p.price,
       label: p.label,
@@ -76,7 +79,7 @@ function buildRiskPlan({ candidate, ctx, spread, config, decimals = 2 }) {
   // Always include the DOL if it lies beyond minTpDist (even if source overlapped)
   if (candidate.dol) {
     const d = isBuy ? candidate.dol.price - entryRef : entryRef - candidate.dol.price;
-    if (d >= minTpDist && !rawTargets.some((t) => t.isDol)) {
+    if (d >= minTpDist && pastCurrent(candidate.dol.price) && !rawTargets.some((t) => t.isDol)) {
       rawTargets.push({
         price: candidate.dol.price,
         label: candidate.dol.label,

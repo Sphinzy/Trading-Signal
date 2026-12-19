@@ -90,3 +90,47 @@ test('selectDrawOnLiquidity picks nearest untapped ERL and breaks ties by weight
   const none = L.selectDrawOnLiquidity({ pools, direction: 'BEARISH', currentPrice: 2400, atrH4: 10, config: defaults });
   assert.equal(none, null);
 });
+
+test('evaluatePoolsAndSweeps marks old HTF pools tapped across H4/D1 even when M15 window is shorter', () => {
+  const dec04 = Date.parse('2026-12-04T04:00:00Z');
+  const dec10 = Date.parse('2026-12-10T04:00:00Z');
+  const dec16 = Date.parse('2026-12-16T00:00:00Z');
+  const dec18 = Date.parse('2026-12-18T00:00:00Z');
+
+  const oldPool = {
+    id: 'h4-old', side: 'BSL', rangeType: 'ERL', source: 'H4_SWING', label: 'H4 BSL',
+    tf: 'H4', price: 3778, formedAt: dec04, originTime: dec04, weight: 3, state: 'UNTAPPED',
+  };
+  const h4 = [{ time: dec10, open: 3760, high: 3820, low: 3755, close: 3810, complete: true }];
+  const m15 = [{ time: dec16, open: 3650, high: 3660, low: 3640, close: 3655, complete: true }];
+  const m5 = [{ time: dec18, open: 3655, high: 3658, low: 3650, close: 3652, complete: true }];
+
+  const res = L.evaluatePoolsAndSweeps({
+    pools: [oldPool],
+    evalCandles: m5,
+    htfCandlesByTf: { D1: [], H4: h4, M15: m15 },
+    config: defaults,
+  });
+  assert.equal(res.pools[0].state, 'RUN');
+});
+
+test('buildLiquidityPools skips UTC Sunday stub candle for Monday PDH/PDL and PWH/PWL', () => {
+  const monMorning = ny('2026-12-14T03:00'); // Monday London KZ
+  const d1 = [
+    { time: Date.parse('2026-12-11T00:00:00Z'), open: 3666, high: 3740, low: 3641, close: 3730, complete: true }, // Fri
+    { time: Date.parse('2026-12-13T00:00:00Z'), open: 3732, high: 3735, low: 3728, close: 3733, complete: true }, // Sun stub
+  ];
+  const pools = L.buildLiquidityPools({
+    candlesByTf: { D1: d1, H4: [], M15: [], M5: [] },
+    swingsByTf: {},
+    atrsByTf: {},
+    pdArraysByTf: {},
+    dealingRangeH4: { valid: false },
+    asOfMs: monMorning,
+    config: defaults,
+  });
+  const pdh = pools.find((p) => p.source === 'PDH');
+  const pdl = pools.find((p) => p.source === 'PDL');
+  assert.equal(pdh.price, 3740);
+  assert.equal(pdl.price, 3641);
+});
