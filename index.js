@@ -2,7 +2,7 @@
 
 require('dotenv').config();
 
-const { loadConfig } = require('./src/config');
+const { loadConfig, validateTelegramDelivery } = require('./src/config');
 const { getLogger } = require('./src/utils/logger');
 const { Database } = require('./src/storage/database');
 const { createMarketData, CandleManager, defaultSources } = require('./src/data');
@@ -16,7 +16,12 @@ const { createHttpApp } = require('./src/http/server');
 
 async function start() {
   const cfg = loadConfig(process.env);
+  validateTelegramDelivery(cfg.env);
   const log = getLogger('main');
+
+  for (const warn of cfg.warnings || []) {
+    log.warn({ warning: warn }, 'configuration adjusted for workflow safety');
+  }
 
   log.info(
     {
@@ -26,7 +31,11 @@ async function start() {
       dryRun: cfg.env.DRY_RUN,
       enableIct: cfg.env.ENABLE_ICT,
       enableSmc: cfg.env.ENABLE_SMC,
+      entryTimeframe: 'M5',
+      liquidityTimeframe: cfg.strategy.liquidity.sweepTimeframe,
       checkIntervalMinutes: cfg.env.CHECK_INTERVAL_MINUTES,
+      heartbeatEnabled: cfg.strategy.heartbeat.enabled,
+      heartbeatIntervalMinutes: cfg.strategy.heartbeat.intervalMinutes,
       dataDir: cfg.env.DATA_DIR,
       publishMode: cfg.strategy.publishMode,
       rrCheckTarget: cfg.strategy.risk.rrCheckTarget,
@@ -65,6 +74,7 @@ async function start() {
         config: cfg.strategy,
         market: cfg.market,
         displayTz: cfg.env.DISPLAY_TIMEZONE,
+        newsFilter,
       })
     : null;
   const scheduler = new Scheduler({
@@ -77,6 +87,9 @@ async function start() {
     enableIct: cfg.env.ENABLE_ICT,
     enableSmc: cfg.env.ENABLE_SMC,
     checkIntervalMinutes: cfg.env.CHECK_INTERVAL_MINUTES,
+    heartbeat: cfg.strategy.heartbeat,
+    displayTz: cfg.env.DISPLAY_TIMEZONE,
+    decimals: cfg.market.decimals,
   });
 
   await scheduler.bootstrap();

@@ -90,13 +90,36 @@ function createHttpApp({
       service: 'ict-telegram-signal-bot',
       symbol: config.symbol,
       storage: 'json',
+      entryTimeframe: 'M5',
+      liquidityTimeframe: config.liquidity?.sweepTimeframe || 'M15',
       concepts,
       uptimeSec: Math.round(process.uptime()),
       marketClosed: isMarketClosed(now),
       checkIntervalMinutes: scheduler?.checkIntervalMinutes ?? 1,
+      heartbeat: scheduler?.heartbeat || config.heartbeat || null,
       lastTickAt: scheduler?.lastTickAt ? new Date(scheduler.lastTickAt).toISOString() : null,
       nextRunAt: scheduler?.nextRunAt ? new Date(scheduler.nextRunAt).toISOString() : null,
+      lastStatus: scheduler?.lastStatus || null,
       feeds,
+    });
+  });
+
+  app.get('/status', (req, res) => {
+    const s = scheduler?.lastStatus;
+    res.status(200).json({
+      ok: true,
+      symbol: config.symbol,
+      bot: s?.botState || 'ONLINE',
+      overallBias: s?.overallBias || 'NEUTRAL',
+      h4Trend: s?.h4Trend || 'UNDEFINED',
+      h1Trend: s?.h1Trend || 'UNDEFINED',
+      m15Liquidity: s?.m15Liquidity || 'Waiting for sweep',
+      m5Entry: s?.m5Entry || 'Waiting for FVG retest',
+      price: s?.price ?? null,
+      entryTimeframe: 'M5',
+      liquidityTimeframe: 'M15',
+      lastScanAt: s?.lastScanAt ? new Date(s.lastScanAt).toISOString() : null,
+      nextScanAt: s?.nextScanAt ? new Date(s.nextScanAt).toISOString() : null,
     });
   });
 
@@ -108,8 +131,12 @@ function createHttpApp({
       dbOk = false;
     }
     const closed = isMarketClosed(Date.now());
-    const ictCheck = concepts.ict ? candleManager.isTradable(['D1', 'H4', 'M15', 'M5']) : null;
-    const smcCheck = concepts.smc ? candleManager.isTradable(['H1', 'M15', 'M5']) : null;
+    const ictCheck = concepts.ict
+      ? candleManager.isTradable(['D1', 'H4', 'H1', 'M15', 'M5'])
+      : null;
+    const smcCheck = concepts.smc
+      ? candleManager.isTradable(['H4', 'H1', 'M15', 'M5'])
+      : null;
     const enabledChecks = [ictCheck, smcCheck].filter(Boolean);
     const dataReady = enabledChecks.length === 0 || enabledChecks.some((c) => c.ok);
     const ready = dbOk && (closed || dataReady);
@@ -132,7 +159,7 @@ function createHttpApp({
     const concept = req.query.concept ? String(req.query.concept).toUpperCase() : null;
     const signals = db.listSignals(limit, { concept }).map((s) => ({
       ...s,
-      concept: s.strategy === 'SMC_CONTINUATION' ? 'SMC' : 'ICT',
+      concept: s.concept || (s.strategy === 'SMC_CONTINUATION' ? 'SMC' : 'ICT'),
       events: db.getSignalEvents(s.id),
     }));
     res.status(200).json({ ok: true, signals });

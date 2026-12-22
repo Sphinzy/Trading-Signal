@@ -26,27 +26,31 @@ class SignalManager {
    * Evaluates strategy candidates + reports, records NO TRADE reasons, and atomically
    * creates + queues Telegram notifications for valid non-duplicate signals.
    */
-  processStrategyOutput({ ctx, strategyOutput, dataTradable = { ok: true, reasons: [] } }) {
+  processStrategyOutput({ ctx, strategyOutput, dataTradable = { ok: true, reasons: [] }, smcSignal = null, smcFingerprint = null, recordNoTrade = true }) {
     const created = [];
     const rejected = [];
+    let smcConsumed = false;
     const bh = this.cfg.tradingDay.boundaryHourNY;
 
     // Record strategy-level rejections (when no candidate was produced)
-    for (const rep of strategyOutput.reports || []) {
-      if (rep.candidateCount === 0) {
-        this.db.recordSetup({
-          strategy: rep.strategy,
-          symbol: this.cfg.symbol,
-          session: ctx.tradableWindow?.name || null,
-          state: 'NO_TRADE',
-          noTradeReason: rep.noTradeReason,
-          evaluatedAt: ctx.asOfMs,
-          trace: rep.trace,
-        });
+    if (recordNoTrade) {
+      for (const rep of strategyOutput.reports || []) {
+        if (rep.candidateCount === 0) {
+          this.db.recordSetup({
+            strategy: rep.strategy,
+            symbol: this.cfg.symbol,
+            session: ctx.tradableWindow?.name || null,
+            state: 'NO_TRADE',
+            noTradeReason: rep.noTradeReason,
+            evaluatedAt: ctx.asOfMs,
+            trace: rep.trace,
+          });
+        }
       }
     }
 
     const newsResult = this.newsFilter ? this.newsFilter.check(ctx.asOfMs) : { blocked: false, available: true, reason: null };
+    const openSignalsNow = this.db.getOpenSignals();
 
     for (const candidate of strategyOutput.candidates || []) {
       const fp = computeFingerprint(candidate);
@@ -71,11 +75,26 @@ class SignalManager {
         isDuplicate,
       });
 
+      // Cross-strategy conflict check: reject when ICT and SMC disagree on the same M5 close.
+      if (validation.valid && smcSignal && smcSignal.signal !== candidate.direction) {
+        validation.valid = false;
+        validation.reasons.push('CONFLICTING_ICT_SMC_SIGNALS');
+        validation.failedGates.push('CONFLICT');
+        smcConsumed = true;
+      }
+
+      // Reject if contradicting an already-open signal (opposite direction).
+      if (validation.valid && openSignalsNow.some((s) => s.direction !== candidate.direction)) {
+        validation.valid = false;
+        validation.reasons.push('CONFLICTS_WITH_OPEN_SIGNAL');
+        validation.failedGates.push('CONFLICT');
+      }
+
       // Prevent overlapping open signal of same strategy & direction while active
       if (validation.valid) {
-        const openSame = this.db
-          .getOpenSignals()
-          .some((s) => s.strategy === candidate.strategy && s.direction === candidate.direction && s.status === 'ACTIVE');
+        const openSame = openSignalsNow.some(
+          (s) => s.strategy === candidate.strategy && s.direction === candidate.direction && s.status === 'ACTIVE'
+        );
         if (openSame) {
           validation.valid = false;
           validation.reasons.push('ACTIVE_SETUP_PENDING');
@@ -83,27 +102,61 @@ class SignalManager {
         }
       }
 
+      // Prevent duplicate cross-strategy alerts for the same price setup within 15 minutes
+      if (validation.valid && openSignalsNow.length) {
+        const atrM5 = ctx.atr?.M5 || 2;
+        const dupOpen = openSignalsNow.some(
+          (s) =>
+            s.direction === candidate.direction &&
+            Math.abs(candidate.createdAt - s.createdAt) <= 15 * 60_000 &&
+            Math.abs((validation.riskPlan?.entryRef ?? 0) - s.entryRef) <= atrM5
+        );
+        if (dupOpen) {
+          validation.valid = false;
+          validation.reasons.push('CROSS_STRATEGY_DUPLICATE');
+          validation.failedGates.push('G13');
+        }
+      }
+
       if (!validation.valid) {
-        this.db.recordSetup({
-          strategy: candidate.strategy,
-          symbol: candidate.symbol,
-          direction: candidate.direction,
-          session: candidate.window?.name,
-          state: 'REJECTED',
-          noTradeReason: validation.reasons.join('|'),
-          evaluatedAt: ctx.asOfMs,
-          meta: { score: validation.score?.total, rrChecked: validation.riskPlan?.rrChecked },
-        });
+        if (recordNoTrade) {
+          this.db.recordSetup({
+            strategy: candidate.strategy,
+            symbol: candidate.symbol,
+            direction: candidate.direction,
+            session: candidate.window?.name,
+            state: 'REJECTED',
+            noTradeReason: validation.reasons.join('|'),
+            evaluatedAt: ctx.asOfMs,
+            meta: { score: validation.score?.total, rrChecked: validation.riskPlan?.rrChecked },
+          });
+        }
         rejected.push({ candidate, reasons: validation.reasons, failedGates: validation.failedGates });
-        log.info({ strategy: candidate.strategy, direction: candidate.direction, reasons: validation.reasons }, 'candidate rejected');
+        if (recordNoTrade) {
+          log.info({ strategy: candidate.strategy, direction: candidate.direction, reasons: validation.reasons }, 'candidate rejected');
+        }
         continue;
       }
 
       const signal = generateSignal({ candidate, validation, config: this.cfg });
+      // Agreement between ICT and SMC -> merge into one unified signal tagged [ICT + SMC]
+      if (smcSignal && smcSignal.signal === signal.direction) {
+        signal.concept = 'ICT_SMC';
+        signal.secondaryFingerprint = smcFingerprint || null;
+        signal.checklist = [
+          ...signal.checklist,
+          { ok: true, text: `SMC Agreement: M15 ${smcSignal.signal === 'BUY' ? 'SSL' : 'BSL'} Sweep + M5 FVG Retest` },
+        ];
+        smcConsumed = true;
+      } else {
+        signal.concept = 'ICT';
+      }
+
       const text = formatSignalMessage(signal, { decimals: this.market.decimals, displayTz: this.displayTz });
 
       const saved = this.db.transaction(() => {
         if (this.db.hasFingerprint(signal.fingerprint)) return false;
+        if (signal.secondaryFingerprint && this.db.hasFingerprint(signal.secondaryFingerprint)) return false;
         this.db.insertSignal(signal);
         this.db.insertSignalEvent({
           signalId: signal.id,
@@ -124,20 +177,21 @@ class SignalManager {
 
       if (saved) {
         this.db.recordSetup({
-          strategy: signal.strategy,
+          strategy: signal.concept === 'ICT_SMC' ? 'ICT_SMC' : signal.strategy,
           symbol: signal.symbol,
           direction: signal.direction,
           session: signal.session,
           state: 'PUBLISHED',
           evaluatedAt: ctx.asOfMs,
-          meta: { signalId: signal.id, score: signal.score },
+          meta: { signalId: signal.id, concept: signal.concept, score: signal.score },
         });
         created.push(signal);
-        log.info({ signalId: signal.id, direction: signal.direction, entryRef: signal.entryRef, sl: signal.sl, tp1: signal.tp1 }, 'signal created');
+        openSignalsNow.push(signal);
+        log.info({ signalId: signal.id, concept: signal.concept, direction: signal.direction, entryRef: signal.entryRef, sl: signal.sl, tp1: signal.tp1 }, 'signal created');
       }
     }
 
-    return { created, rejected };
+    return { created, rejected, smcConsumed };
   }
 
   /**

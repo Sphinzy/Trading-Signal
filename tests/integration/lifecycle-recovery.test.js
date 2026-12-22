@@ -228,9 +228,9 @@ test('Scheduler performs one final tracking pass right after market close to res
       createdAt: tOpen, triggeredAt: tOpen, expiresAt: ny('2026-12-16T05:30'),
     });
 
-    const closeBar = { time: ny('2026-12-16T16:59'), open: 104, high: 105, low: 103, close: 105, complete: true };
+    const closeBar = { time: ny('2026-12-16T16:55'), open: 104, high: 105, low: 103, close: 105, complete: true };
     const nowAfterClose = ny('2026-12-16T17:00') + 10_000; // inside 17:00-18:00 NY break (market closed)
-    const mock = new MockProvider({ M1: [closeBar], M5: [] });
+    const mock = new MockProvider({ M5: [closeBar] });
     const cm = new CandleManager({ marketData: new MarketData(mock, { sleep: async () => {}, maxRetries: 0 }), strategy: defaults, now: () => nowAfterClose });
     const sm = new SignalManager({ db, config: defaults, market: MARKET });
     const sched = new Scheduler({

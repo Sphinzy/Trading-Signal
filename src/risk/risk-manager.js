@@ -4,7 +4,7 @@ const { round } = require('../utils/math');
 
 const TP_SOURCES = new Set([
   'M15_SWING', 'M15_EQ', 'ASIAN', 'LONDON', 'IRL_FVG',
-  'H4_SWING', 'H4_EQ', 'H4_RANGE', 'PDH', 'PDL', 'D1_SWING', 'PWH', 'PWL',
+  'H1_SWING', 'H4_SWING', 'H4_EQ', 'H4_RANGE', 'PDH', 'PDL', 'D1_SWING', 'PWH', 'PWL',
 ]);
 
 /**
@@ -25,9 +25,9 @@ function buildRiskPlan({ candidate, ctx, spread, config, decimals = 2 }) {
   const proximal = isBuy ? zoneTop : zoneBottom;
   const entryRef = round(isBuy ? proximal + effSpread : proximal - effSpread, decimals);
 
-  const atrM5 = ctx.atr.M5 || 1;
-  const atrM15 = ctx.atr.M15 || atrM5 * 2;
-  const slBuffer = Math.max(effSpread, rcfg.slBufferATR * atrM5);
+  const atrEntry = ctx.atr[candidate.timeframe] || ctx.atr.M5 || 1;
+  const atrM15 = ctx.atr.M15 || atrEntry * 2;
+  const slBuffer = Math.max(effSpread, rcfg.slBufferATR * atrEntry);
   const sl = round(isBuy ? candidate.structuralStopAnchor - slBuffer : candidate.structuralStopAnchor + slBuffer, decimals);
 
   const riskDist = round(isBuy ? entryRef - sl : sl - entryRef, decimals + 2);
@@ -161,6 +161,49 @@ function buildRiskPlan({ candidate, ctx, spread, config, decimals = 2 }) {
   };
 }
 
+/** Validates the SMC engine's precomputed stop/targets using the shared configured risk policy. */
+function validateSmcRiskPlan({ data, config, spread, atrM15, decimals = 2 }) {
+  const isBuy = data.signal === 'BUY';
+  const effSpread = Number.isFinite(spread) && spread >= 0 ? spread : 0.3;
+  const entryRef = round(isBuy ? data.entry + effSpread : data.entry - effSpread, decimals);
+  const sl = round(data.sl, decimals);
+  const riskDist = round(isBuy ? entryRef - sl : sl - entryRef, decimals + 2);
+  const invalid = (reason) => ({ valid: false, reason, entryRef, sl, riskDist, spread: effSpread });
+
+  if (!Number.isFinite(data.entry) || !Number.isFinite(data.sl) || !Number.isFinite(riskDist) || riskDist <= 0) {
+    return invalid('INVALID_SL_SIDE');
+  }
+  const rcfg = config.risk;
+  const minSl = rcfg.minSlSpreadMult * Math.max(effSpread, 0.01);
+  if (riskDist < minSl) return { ...invalid('SL_TOO_TIGHT'), minSl };
+  if (Number.isFinite(atrM15) && atrM15 > 0) {
+    const maxSl = rcfg.maxSlATR_M15 * atrM15;
+    if (riskDist > maxSl) return { ...invalid('SL_TOO_WIDE'), maxSl };
+  }
+
+  const rawTargets = [data.tp1, data.tp2, data.tp3].filter((p) => Number.isFinite(p));
+  if (!rawTargets.length) return invalid('NO_VALID_TP_TARGET');
+  const targets = rawTargets.map((price, i) => ({
+    price: round(price, decimals),
+    rr: round((isBuy ? price - entryRef : entryRef - price) / riskDist, 2),
+    label: `${i + 1}R`,
+  }));
+  if (targets.some((t) => t.rr <= 0)) return invalid('INVALID_TP_SIDE');
+  const rrChecked = rcfg.rrCheckTarget === 'FINAL' ? targets.at(-1).rr : targets[0].rr;
+  return {
+    valid: rrChecked >= rcfg.minRR,
+    reason: rrChecked >= rcfg.minRR ? null : 'RR_BELOW_MINIMUM',
+    entryRef,
+    sl,
+    riskDist: round(riskDist, decimals),
+    spread: effSpread,
+    targets,
+    rrChecked,
+    rrCheckTarget: rcfg.rrCheckTarget,
+    finalRR: targets.at(-1).rr,
+  };
+}
+
 function allocatePartials(base, count) {
   if (count === 1) return [1];
   if (count === 2) {
@@ -213,4 +256,4 @@ function computeRealizedR(signal, events) {
   return round(totalR, 3);
 }
 
-module.exports = { buildRiskPlan, computeRealizedR, allocatePartials };
+module.exports = { buildRiskPlan, validateSmcRiskPlan, computeRealizedR, allocatePartials };

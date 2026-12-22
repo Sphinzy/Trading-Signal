@@ -166,3 +166,217 @@ test('parseCsv reads ISO header and MT5 tab-separated formats', () => {
   assert.equal(r2[0].time, Date.parse('2026-12-16T13:00:00Z')); // Athens winter = UTC+2
   assert.equal(r2[0].spread, 0.3);
 });
+
+test('BiquoteProvider classifies timeouts, body timeouts, external aborts, and network errors with explicit reason', async () => {
+  // 1) Request timeout via AbortController (does not collapse to bare "The operation was aborted.")
+  const bqTimeout = new BiquoteProvider({
+    timeoutMs: 1000,
+    fetchSpread: false,
+    fetchImpl: async (url, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => {
+        const e = new Error('The operation was aborted.');
+        e.name = 'AbortError';
+        reject(e);
+      });
+    }),
+  });
+  await assert.rejects(
+    () => bqTimeout.getCandles('M5', { limit: 10 }),
+    (e) => e instanceof ProviderError && e.code === 'TIMEOUT' && e.errorName === 'TimeoutError' && e.timeoutMs === 1000 && /timed out after 1000ms/i.test(e.message)
+  );
+
+  // 2) Body stream timeout
+  const bqBodyTimeout = new BiquoteProvider({
+    timeoutMs: 1000,
+    fetchSpread: false,
+    fetchImpl: async (url, { signal }) => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      text: async () => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          const e = new Error('The operation was aborted.');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      }),
+    }),
+  });
+  await assert.rejects(
+    () => bqBodyTimeout.getCandles('H1', { limit: 10 }),
+    (e) => e instanceof ProviderError && e.code === 'TIMEOUT' && /body timed out/i.test(e.reason)
+  );
+
+  // 3) External AbortError (not caused by our timeout)
+  const bqAbort = new BiquoteProvider({
+    timeoutMs: 5000,
+    fetchSpread: false,
+    fetchImpl: async () => {
+      const e = new Error('Cancelled by peer');
+      e.name = 'AbortError';
+      throw e;
+    },
+  });
+  await assert.rejects(
+    () => bqAbort.getCandles('M15', { limit: 10 }),
+    (e) => e instanceof ProviderError && e.code === 'ABORTED' && e.errorName === 'AbortError' && /Cancelled by peer/.test(e.reason)
+  );
+
+  // 4) Network error preserves cause.code
+  const bqNet = new BiquoteProvider({
+    timeoutMs: 5000,
+    fetchSpread: false,
+    fetchImpl: async () => {
+      const e = new TypeError('fetch failed');
+      e.cause = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      throw e;
+    },
+  });
+  await assert.rejects(
+    () => bqNet.getCandles('H4', { limit: 10 }),
+    (e) => e instanceof ProviderError && e.code === 'NETWORK_ERROR' && e.errorCode === 'ECONNRESET' && /ECONNRESET/.test(e.message)
+  );
+});
+
+test('BiquoteProvider and MarketData prevent overlapping requests for the same symbol and timeframe', async () => {
+  let active = 0;
+  let maxActive = 0;
+  let totalCalls = 0;
+  const bq = new BiquoteProvider({
+    symbol: 'XAUUSD',
+    fetchSpread: false,
+    fetchImpl: async (url) => {
+      totalCalls++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 40));
+      active--;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => JSON.stringify({
+          bars: [{ openTime: '2026-12-18T13:45:00Z', open: 3638, high: 3641, low: 3637, close: 3640, tickVolume: 10, isOpen: false }],
+        }),
+      };
+    },
+  });
+
+  // Same/smaller limit reuses in-flight request (1 HTTP call total)
+  const [a, b] = await Promise.all([
+    bq.getCandles('M5', { limit: 50 }),
+    bq.getCandles('M5', { limit: 20 }),
+  ]);
+  assert.equal(totalCalls, 1);
+  assert.equal(maxActive, 1);
+  assert.equal(a.length, 1);
+  assert.equal(b.length, 1);
+
+  // Larger limit serializes after smaller in-flight request (no overlap on the wire)
+  totalCalls = 0;
+  maxActive = 0;
+  await Promise.all([
+    bq.getCandles('M5', { limit: 10 }),
+    bq.getCandles('M5', { limit: 100 }),
+  ]);
+  assert.equal(totalCalls, 2);
+  assert.equal(maxActive, 1);
+
+  // MarketData also deduplicates and limits retries (default maxRetries=2 -> 3 attempts) with exponential backoff
+  const sleeps = [];
+  let mdActive = 0;
+  let mdMaxActive = 0;
+  let mdCalls = 0;
+  const failingProvider = {
+    symbol: 'XAUUSD',
+    getCandles: async () => {
+      mdCalls++;
+      mdActive++;
+      mdMaxActive = Math.max(mdMaxActive, mdActive);
+      await new Promise((r) => setTimeout(r, 15));
+      mdActive--;
+      throw new ProviderError('Biquote M5 timeout', { code: 'TIMEOUT', retryable: true });
+    },
+  };
+  const md = new MarketData(failingProvider, { sleep: async (ms) => sleeps.push(ms), baseDelayMs: 100 });
+  const results = await Promise.allSettled([
+    md.getCandles('M5', { limit: 50 }),
+    md.getCandles('M5', { limit: 50 }),
+  ]);
+  assert.equal(results[0].status, 'rejected');
+  assert.equal(results[1].status, 'rejected');
+  assert.equal(mdCalls, 3);
+  assert.equal(mdMaxActive, 1);
+  assert.equal(sleeps.length, 2);
+  assert.ok(sleeps[0] >= 50 && sleeps[0] <= 100);
+  assert.ok(sleeps[1] >= 100 && sleeps[1] <= 200);
+  assert.equal(md.consecutiveFailures, 1); // single logical failure, not double-counted
+});
+
+test('Failed Biquote refresh blocks signals through isTradable without crashing Scheduler and never requests M1', async () => {
+  const { Database } = require('../../src/storage/database');
+  const { Scheduler } = require('../../src/scheduler/scheduler');
+  const { NotificationManager } = require('../../src/telegram/notification-manager');
+  const { TelegramBot } = require('../../src/telegram/telegram-bot');
+  const { defaults } = require('../../src/config');
+  const { buildBullishCEMScenario } = require('../fixtures/scenarios');
+  const { SignalManager } = require('../../src/signals/signal-manager');
+
+  const { asOfMs, candlesByTf } = buildBullishCEMScenario();
+  const db = new Database(':memory:');
+  const now = asOfMs + 5000;
+  const requestedTfs = [];
+  const flakyProvider = {
+    symbol: 'XAUUSD',
+    getCandles: async (tf) => {
+      requestedTfs.push(tf);
+      if (tf === 'M5') {
+        throw new ProviderError('Biquote M5 timeout: Request timed out after 15000ms', {
+          code: 'TIMEOUT',
+          errorName: 'TimeoutError',
+          reason: 'Request timed out after 15000ms',
+          retryable: true,
+        });
+      }
+      return candlesByTf[tf] || [];
+    },
+  };
+  const cm = new CandleManager({
+    marketData: new MarketData(flakyProvider, { sleep: async () => {}, maxRetries: 1 }),
+    strategy: defaults,
+    now: () => now,
+  });
+  // Seed older M5 bars so we confirm stale/failed M5 still blocks signal emission
+  cm.seed('M5', candlesByTf.M5);
+  const sm = new SignalManager({ db, config: defaults, market: { symbol: 'XAUUSD', decimals: 2, pointSize: 0.01, defaultSpread: 0.25 } });
+  const sched = new Scheduler({
+    candleManager: cm,
+    signalManager: sm,
+    notifier: new NotificationManager({ db, bot: new TelegramBot({ dryRun: true }) }),
+    db,
+    config: defaults,
+    now: () => now,
+    checkIntervalMinutes: 1,
+    requiredTfs: ['D1', 'H4', 'H1', 'M15', 'M5'],
+  });
+
+  const r = await sched.tick();
+  assert.equal(r.error, undefined, 'Scheduler must not crash on failed refresh');
+  assert.equal(r.created.length, 0, 'Stale M5 after failed refresh must not generate signals');
+  assert.equal(cm.health.M5.status, 'ERROR');
+  assert.equal(cm.health.M5.lastErrorCode, 'TIMEOUT');
+  assert.equal(cm.isTradable(['M5']).ok, false);
+  assert.equal(requestedTfs.includes('M1'), false, 'Scheduler must never request M1');
+  db.close();
+});
+
+test('config exposes BIQUOTE_TIMEOUT_MS and MARKET_DATA_MAX_RETRIES with safe bounds', () => {
+  const def = loadConfig({});
+  assert.equal(def.env.BIQUOTE_TIMEOUT_MS, 15000);
+  assert.equal(def.env.MARKET_DATA_MAX_RETRIES, 2);
+  const custom = loadConfig({ BIQUOTE_TIMEOUT_MS: '20000', MARKET_DATA_MAX_RETRIES: '3' });
+  assert.equal(custom.env.BIQUOTE_TIMEOUT_MS, 20000);
+  assert.equal(custom.env.MARKET_DATA_MAX_RETRIES, 3);
+  assert.throws(() => loadConfig({ BIQUOTE_TIMEOUT_MS: '500' }));
+  assert.throws(() => loadConfig({ MARKET_DATA_MAX_RETRIES: '10' }));
+});

@@ -59,25 +59,34 @@ test('Premium/Discount classification and OTE Fibonacci levels (BUY and SELL)', 
   assert.equal(PD.evaluateZoneAgainstOTE({ bottom: 2020, top: 2030 }, oteSell).inLegDiscountOrPremium, false);
 });
 
-test('Daily bias matrix follows D1 + H4 rules', () => {
+test('Overall bias matrix uses H4 + H1 as primary and supports D1 + H4 fallback', () => {
   assert.deepEqual(
-    determineDailyBias({ d1Structure: { state: 'BULLISH' }, h4Structure: { state: 'BULLISH' }, config: defaults }).strength,
+    determineDailyBias({ h4Structure: { state: 'BULLISH' }, h1Structure: { state: 'BULLISH' }, config: defaults }).strength,
     'STRONG'
   );
   assert.equal(
-    determineDailyBias({ d1Structure: { state: 'UNDEFINED' }, h4Structure: { state: 'BEARISH' }, config: defaults }).bias,
+    determineDailyBias({ h4Structure: { state: 'BULLISH' }, h1Structure: { state: 'BULLISH' }, config: defaults }).source,
+    'H4_H1'
+  );
+  assert.equal(
+    determineDailyBias({ h4Structure: { state: 'BULLISH' }, h1Structure: { state: 'BEARISH' }, config: defaults }).bias,
+    'NEUTRAL'
+  );
+  assert.equal(
+    determineDailyBias({ h4Structure: { state: 'UNDEFINED' }, h1Structure: { state: 'BEARISH' }, config: defaults }).bias,
     'BEARISH'
   );
   assert.equal(
-    determineDailyBias({ d1Structure: { state: 'BULLISH' }, h4Structure: { state: 'BEARISH' }, config: defaults }).bias,
-    'NEUTRAL'
-  );
-  assert.equal(
     determineDailyBias({
-      d1Structure: { state: 'UNDEFINED' },
       h4Structure: { state: 'BULLISH' },
+      h1Structure: { state: 'UNDEFINED' },
       config: { bias: { allowModerateBias: false } },
     }).bias,
     'NEUTRAL'
+  );
+  // Legacy fallback when H1 is omitted
+  assert.equal(
+    determineDailyBias({ d1Structure: { state: 'BEARISH' }, h4Structure: { state: 'BEARISH' }, config: defaults }).source,
+    'D1_H4'
   );
 });

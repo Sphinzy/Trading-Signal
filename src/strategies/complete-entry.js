@@ -11,13 +11,54 @@ const { makeTrace } = require('./base-strategy');
 const ID = 'COMPLETE_ENTRY';
 const LABEL = 'ICT Complete Entry Model';
 
-function isFreshForMode(zone, candles, tf, publishMode) {
+function isFreshForMode(zone, candles, tf, publishMode, direction) {
   if (zone.state === 'INVALIDATED') return false;
   if (publishMode === 'TOUCH') {
-    const lastClose = closeTime(candles[candles.length - 1].time, tf);
-    return zone.mitigatedAt === lastClose;
+    const last = candles[candles.length - 1];
+    const lastClose = closeTime(last.time, tf);
+    const confirmClose = direction === 'BUY' ? last.close > last.open : last.close < last.open;
+    return zone.mitigatedAt === lastClose && confirmClose;
   }
   return zone.state === 'FRESH';
+}
+
+/**
+ * Maps a liquidity sweep detected on a higher timeframe (e.g. M15) onto M5 candle
+ * indices so post-sweep MSS / displacement / OB detection stay aligned to M5 bars.
+ */
+function mapSweepToEntryTimeframe(sweep, entryCandles, entryTf) {
+  if (sweep.tf === entryTf) return sweep;
+  let penIdx = entryCandles.findIndex((c) => c.time >= sweep.penetrationTime);
+  if (penIdx < 0) return null;
+
+  // Last M5 bar inside the confirmed HTF reclaim candle
+  let recIdx = penIdx;
+  for (let i = penIdx; i < entryCandles.length; i++) {
+    if (entryCandles[i].time < sweep.confirmedAt) recIdx = i;
+    else break;
+  }
+
+  // Exact M5 bar holding the sweep extreme inside [penIdx, recIdx]
+  let extIdx = penIdx;
+  let extVal = sweep.side === 'SSL' ? entryCandles[penIdx].low : entryCandles[penIdx].high;
+  for (let i = penIdx + 1; i <= recIdx; i++) {
+    if (sweep.side === 'SSL' && entryCandles[i].low < extVal) {
+      extVal = entryCandles[i].low;
+      extIdx = i;
+    } else if (sweep.side === 'BSL' && entryCandles[i].high > extVal) {
+      extVal = entryCandles[i].high;
+      extIdx = i;
+    }
+  }
+
+  return {
+    ...sweep,
+    penetrationIndex: penIdx,
+    reclaimIndex: Math.min(recIdx, extIdx + 1),
+    extremeIndex: extIdx,
+    extreme: sweep.side === 'SSL' ? Math.min(sweep.extreme, extVal) : Math.max(sweep.extreme, extVal),
+    mappedToTf: entryTf,
+  };
 }
 
 function buildEntryCandidates(candles, { tf, mss, bias, pdArrays, config }) {
@@ -149,7 +190,11 @@ function evaluate(ctx, config) {
     return { candidates: [], trace, noTradeReason: 'NO_QUALIFYING_SWEEP' };
   }
 
-  const tf = cfg.mssTimeframe || 'M5';
+  const tf = 'M5'; // Enforced M5-only entry confirmation (never M1)
+  if (cfg.mssTimeframe && cfg.mssTimeframe !== 'M5') {
+    trace.push(makeTrace('IN_WINDOW', 'NON_M5_ENTRY_BLOCKED', { requested: cfg.mssTimeframe }));
+    return { candidates: [], trace, noTradeReason: 'NON_M5_ENTRY_BLOCKED' };
+  }
   const candles = ctx.candlesByTf[tf];
   if (!candles || candles.length < 5) {
     trace.push(makeTrace('IN_WINDOW', 'INSUFFICIENT_LTF_CANDLES'));
@@ -159,6 +204,7 @@ function evaluate(ctx, config) {
   const direction = bias === 'BULLISH' ? 'BUY' : 'SELL';
   const allHigherZones = [
     ...(ctx.pdArraysByTf.H4?.all || []),
+    ...(ctx.pdArraysByTf.H1?.all || []),
     ...(ctx.pdArraysByTf.M15?.all || []),
     ...(ctx.pdArraysByTf.M5?.all || []),
   ];
@@ -166,8 +212,10 @@ function evaluate(ctx, config) {
   const candidates = [];
   let lastFailReason = 'NO_MSS_WITHIN_WINDOW';
 
-  for (const sweep of eligibleSweeps) {
-    trace.push(makeTrace('SWEPT', 'LIQUIDITY_SWEPT', { pool: sweep.label, level: sweep.level, extreme: sweep.extreme }));
+  for (const rawSweep of eligibleSweeps) {
+    const sweep = mapSweepToEntryTimeframe(rawSweep, candles, tf);
+    if (!sweep) continue;
+    trace.push(makeTrace('SWEPT', 'LIQUIDITY_SWEPT', { pool: sweep.label, tf: sweep.tf, level: sweep.level, extreme: sweep.extreme }));
 
     // Step 7: MSS (close-based CHoCH of pre-sweep swing + displacement)
     const mss = findPostSweepMSS(candles, {
@@ -225,7 +273,7 @@ function evaluate(ctx, config) {
       pdArrays: ctx.pdArraysByTf[tf],
       config,
     });
-    const modeZones = rawZones.filter((z) => isFreshForMode(z, candles, tf, config.publishMode));
+    const modeZones = rawZones.filter((z) => isFreshForMode(z, candles, tf, config.publishMode, direction));
     if (!modeZones.length) {
       lastFailReason = rawZones.length ? 'NO_FRESH_PD_ARRAY' : 'NO_PD_ARRAY_IN_LEG';
       trace.push(makeTrace('MSS', lastFailReason));
@@ -252,12 +300,15 @@ function evaluate(ctx, config) {
 
     trace.push(makeTrace('ARMED', 'CANDIDATE_READY', { zoneType: picked.displayType, top: picked.top, bottom: picked.bottom }));
 
+    const obConfluence = confluences.some((z) => z.type === 'OB') || picked.type === 'OB' || picked.type === 'OB_FVG';
+
     candidates.push({
       strategy: ID,
       strategyLabel: LABEL,
       symbol: config.symbol,
       direction,
       timeframe: tf,
+      liquidityTimeframe: sweep.tf,
       window,
       bias: ctx.dailyBias,
       dol: ctx.dol.pool,
@@ -272,6 +323,7 @@ function evaluate(ctx, config) {
       h4Location,
       d1Location,
       confluences,
+      obConfluence,
       hasCisd,
       createdAt: ctx.asOfMs,
       expiresAt: window.endMs + config.sessions.pendingGraceMinutes * 60_000,

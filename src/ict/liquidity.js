@@ -188,7 +188,7 @@ function buildLiquidityPools({ candlesByTf, swingsByTf, atrsByTf, pdArraysByTf, 
   const bh = config.tradingDay.boundaryHourNY;
   const pools = [];
 
-  for (const tf of ['D1', 'H4', 'M15']) {
+  for (const tf of ['D1', 'H4', 'H1', 'M15']) {
     const swings = swingsByTf[tf] || [];
     const source = `${tf}_SWING`;
     for (const s of swings) {
@@ -310,14 +310,18 @@ function evaluatePoolsAndSweeps({ pools, evalCandles, tf = 'M5', atr = [], htfCa
   for (const raw of pools) {
     const pool = { ...raw };
 
-    // Pre-check historical taps chronologically across D1 -> H4 -> M15 before evalCandles window
-    // so older HTF pools already traded through days ago are not left falsely UNTAPPED.
+    // Pre-check historical taps chronologically across D1 -> H4 -> H1 -> M15 -> M5 before evalCandles window
+    // so older HTF pools already traded through before evalStart are not left falsely UNTAPPED.
     if (pool.rangeType === 'ERL' && pool.formedAt < evalStart) {
-      const m15 = htfCandlesByTf.M15 || [];
+      const m5 = tf === 'M1' ? (htfCandlesByTf.M5 || []) : [];
+      const m15 = tf === 'M15' ? [] : (htfCandlesByTf.M15 || []);
+      const h1 = htfCandlesByTf.H1 || [];
       const h4 = htfCandlesByTf.H4 || [];
       const d1 = htfCandlesByTf.D1 || [];
-      const m15Start = m15.length ? Math.min(m15[0].time, evalStart) : evalStart;
-      const h4Start = h4.length ? Math.min(h4[0].time, m15Start) : m15Start;
+      const m5Start = m5.length ? Math.min(m5[0].time, evalStart) : evalStart;
+      const m15Start = m15.length ? Math.min(m15[0].time, m5Start) : m5Start;
+      const h1Start = h1.length ? Math.min(h1[0].time, m15Start) : m15Start;
+      const h4Start = h4.length ? Math.min(h4[0].time, h1Start) : h1Start;
 
       const scanSpan = (series, endExclusive) => {
         for (const c of series) {
@@ -336,8 +340,10 @@ function evaluatePoolsAndSweeps({ pools, evalCandles, tf = 'M5', atr = [], htfCa
 
       if (
         (pool.formedAt < h4Start && scanSpan(d1, h4Start)) ||
-        (pool.formedAt < m15Start && scanSpan(h4, m15Start)) ||
-        scanSpan(m15, evalStart)
+        (pool.formedAt < h1Start && scanSpan(h4, h1Start)) ||
+        (pool.formedAt < m15Start && scanSpan(h1, m15Start)) ||
+        (pool.formedAt < m5Start && scanSpan(m15, m5Start)) ||
+        (m5.length > 0 && scanSpan(m5, evalStart))
       ) {
         updated.push(pool);
         continue;
@@ -441,6 +447,12 @@ function evaluatePoolsAndSweeps({ pools, evalCandles, tf = 'M5', atr = [], htfCa
 }
 
 function makeSweep(pool, side, tf, penIdx, recIdx, extreme, extremeIdx, candles) {
+  const recBar = candles[recIdx];
+  const barRange = recBar.high - recBar.low;
+  const rejectionWick = side === 'SSL'
+    ? Math.max(0, Math.min(recBar.open, recBar.close) - extreme)
+    : Math.max(0, extreme - Math.max(recBar.open, recBar.close));
+  const rejectionRatio = barRange > 0 ? Number((rejectionWick / barRange).toFixed(2)) : 0;
   return {
     poolId: pool.id,
     side,
@@ -452,10 +464,12 @@ function makeSweep(pool, side, tf, penIdx, recIdx, extreme, extremeIdx, candles)
     penetrationIndex: penIdx,
     penetrationTime: candles[penIdx].time,
     reclaimIndex: recIdx,
-    reclaimTime: candles[recIdx].time,
-    confirmedAt: closeTime(candles[recIdx].time, tf),
+    reclaimTime: recBar.time,
+    confirmedAt: closeTime(recBar.time, tf),
     extreme,
     extremeIndex: extremeIdx,
+    rejectionRatio,
+    hasRejection: rejectionRatio >= 0.35,
   };
 }
 

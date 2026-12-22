@@ -54,14 +54,16 @@ class TelegramBot {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
-      const err = new Error(`Telegram network error: ${e.message}`);
+      // Fetch errors can include the request URL, which contains the bot token.
+      const err = new Error(`Telegram network error (${e?.name || 'Error'})`);
       err.retryable = true;
       throw err;
     }
 
     const body = await res.json().catch(() => null);
     if (!res.ok || !body || body.ok !== true) {
-      const desc = body?.description || `HTTP ${res.status}`;
+      const rawDesc = String(body?.description || `HTTP ${res.status}`);
+      const desc = this.token ? rawDesc.replaceAll(this.token, '[REDACTED]') : rawDesc;
       const retryAfterSec = body?.parameters?.retry_after;
       const err = new Error(`Telegram API error (${res.status}): ${desc}`);
       err.status = res.status;
@@ -70,7 +72,13 @@ class TelegramBot {
       throw err;
     }
 
-    return { ok: true, messageId: body.result?.message_id ?? null, dryRun: false };
+    const messageId = body.result?.message_id;
+    if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+      const err = new Error('Telegram API returned an invalid message_id');
+      err.retryable = false;
+      throw err;
+    }
+    return { ok: true, messageId, dryRun: false };
   }
 }
 

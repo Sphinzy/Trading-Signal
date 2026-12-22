@@ -35,7 +35,10 @@ function evaluate(ctx, config) {
   if (!ctx.dealingRangeH4.valid) return { candidates: [], trace, noTradeReason: 'NO_DEALING_RANGE' };
   trace.push(makeTrace('IN_WINDOW', 'SB_WINDOW_OPEN'));
 
-  const tf = cfg.timeframe || 'M5';
+  const tf = 'M5'; // Enforced M5-only entry confirmation (never M1)
+  if (cfg.timeframe && cfg.timeframe !== 'M5') {
+    return { candidates: [], trace: [...trace, makeTrace('IN_WINDOW', 'NON_M5_ENTRY_BLOCKED')], noTradeReason: 'NON_M5_ENTRY_BLOCKED' };
+  }
   const candles = ctx.candlesByTf[tf];
   if (!candles || candles.length < 5) return { candidates: [], trace, noTradeReason: 'INSUFFICIENT_LTF_CANDLES' };
 
@@ -91,6 +94,7 @@ function evaluate(ctx, config) {
   const d1Location = ctx.dealingRangeD1.valid ? classifyZone(entryZone, ctx.dealingRangeD1) : null;
   const confluences = findConfluences(entryZone, [
     ...(ctx.pdArraysByTf.H4?.all || []),
+    ...(ctx.pdArraysByTf.H1?.all || []),
     ...(ctx.pdArraysByTf.M15?.all || []),
     ...(ctx.pdArraysByTf.M5?.all || []),
   ]);
@@ -105,6 +109,7 @@ function evaluate(ctx, config) {
         symbol: config.symbol,
         direction,
         timeframe: tf,
+        liquidityTimeframe: 'M15',
         window,
         bias: ctx.dailyBias,
         dol: ctx.dol.pool,

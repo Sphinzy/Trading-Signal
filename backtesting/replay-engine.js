@@ -26,11 +26,14 @@ function prepareSeries(rawByTf, boundaryHourNY = 17) {
     M1: [...(rawByTf.M1 || [])].sort((a, b) => a.time - b.time),
     M5: [...(rawByTf.M5 || [])].sort((a, b) => a.time - b.time),
     M15: [...(rawByTf.M15 || [])].sort((a, b) => a.time - b.time),
+    H1: [...(rawByTf.H1 || [])].sort((a, b) => a.time - b.time),
     H4: [...(rawByTf.H4 || [])].sort((a, b) => a.time - b.time),
     D1: [...(rawByTf.D1 || [])].sort((a, b) => a.time - b.time),
   };
   if (!out.M5.length && out.M1.length) out.M5 = aggregate(out.M1, 'M1', 'M5', { boundaryHourNY });
   if (!out.M15.length && out.M5.length) out.M15 = aggregate(out.M5, 'M5', 'M15', { boundaryHourNY });
+  if (!out.H1.length && out.M15.length) out.H1 = aggregate(out.M15, 'M15', 'H1', { boundaryHourNY });
+  if (!out.H4.length && out.H1.length) out.H4 = aggregate(out.H1, 'H1', 'H4', { boundaryHourNY });
   if (!out.H4.length && out.M15.length) out.H4 = aggregate(out.M15, 'M15', 'H4', { boundaryHourNY });
   if (!out.D1.length && out.H4.length) out.D1 = aggregate(out.H4, 'H4', 'D1', { boundaryHourNY });
   return out;
@@ -58,9 +61,9 @@ function runReplay({
   const trackTf = series.M1.length ? 'M1' : 'M5';
   const trackSeries = series[trackTf];
 
-  const ptr = { D1: 0, H4: 0, M15: 0, M5: 0, M1: 0, track: 0 };
+  const ptr = { D1: 0, H4: 0, H1: 0, M15: 0, M5: 0, M1: 0, track: 0 };
   const closeCache = {};
-  for (const tf of ['D1', 'H4', 'M15', 'M5', 'M1']) {
+  for (const tf of ['D1', 'H4', 'H1', 'M15', 'M5', 'M1']) {
     closeCache[tf] = series[tf].map((c) => barClose(c, tf, bh));
   }
   const trackCloses = closeCache[trackTf];
@@ -157,6 +160,7 @@ function runReplay({
     const snap = {
       D1: sliceAt('D1', t),
       H4: h4Slice,
+      H1: sliceAt('H1', t),
       M15: sliceAt('M15', t),
       M5: sliceAt('M5', t),
       M1: [],

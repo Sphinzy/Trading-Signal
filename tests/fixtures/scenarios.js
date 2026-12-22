@@ -146,13 +146,32 @@ function buildBullishCEMScenario() {
     prev = close;
   }
 
+  // ---- H1 (24 bars ending 2026-12-16 03:00 NY; clear bullish BOS) ----
+  const h1End = ny('2026-12-16T03:00');
+  const h1Step = tfMs('H1');
+  const h1Closes = [
+    2305, 2310, 2316, 2322, 2328, 2335, // SH 2335 at idx 5
+    2330, 2324, 2320, 2316, 2321, 2328, // SL 2316 at idx 9
+    2338, 2345, 2350, 2354, 2358, 2356, // BOS > 2335 at idx 12
+    2353, 2351, 2349, 2347, 2345, 2342, // pullback into H4 discount
+  ];
+  const h1 = h1Closes.map((close, i) => {
+    const t = h1End - (h1Closes.length - i) * h1Step;
+    const open = i === 0 ? close - 2 : h1Closes[i - 1];
+    let high = Math.max(open, close) + 1.0;
+    let low = Math.min(open, close) - 1.0;
+    if (i === 5) high = 2335;
+    if (i === 9) low = 2316;
+    return { time: t, open, high, low, close, volume: 600, spread: 0.25, complete: true };
+  });
+
   // ---- M15 aggregated directly from M5 ----
   const { aggregate } = require('../../src/data/aggregator');
   const m15 = aggregate(m5, 'M5', 'M15', { now: targetDay, boundaryHourNY: 17 });
 
   return {
     asOfMs: targetDay,
-    candlesByTf: { D1: d1Clean, H4: h4, M15: m15, M5: m5, M1: [] },
+    candlesByTf: { D1: d1Clean, H4: h4, H1: h1, M15: m15, M5: m5, M1: [] },
   };
 }
 
@@ -164,6 +183,7 @@ function buildBearishCEMScenario() {
     candlesByTf: {
       D1: mirror(b.candlesByTf.D1, pivot),
       H4: mirror(b.candlesByTf.H4, pivot),
+      H1: mirror(b.candlesByTf.H1, pivot),
       M15: mirror(b.candlesByTf.M15, pivot),
       M5: mirror(b.candlesByTf.M5, pivot),
       M1: [],

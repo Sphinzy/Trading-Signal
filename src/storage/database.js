@@ -6,6 +6,9 @@ const path = require('node:path');
 const OPEN_STATUSES = ['ACTIVE', 'TRIGGERED', 'TP1_HIT', 'TP2_HIT'];
 const MAX_SETUPS_HISTORY = 500;
 const MAX_CANDLES_PER_TF = 450;
+const MAX_SENT_OUTBOX = 500;
+const MAX_RETAINED_CLOSED_SIGNALS = 500;
+const MAX_RETAINED_NON_PENDING_OUTBOX = 500;
 
 function emptySignals() {
   return { nextEventId: 1, nextOutboxId: 1, signals: [], events: [], outbox: [] };
@@ -127,6 +130,7 @@ class Database {
 
   close() {
     if (this.closed) return;
+    this.pruneHistory();
     this.flush();
     this.closed = true;
   }
@@ -227,11 +231,15 @@ class Database {
 
   // ---- signals ----
   hasFingerprint(fingerprint) {
-    return this.signalsData.signals.some((s) => s.fingerprint === fingerprint);
+    return this.signalsData.signals.some((s) => s.fingerprint === fingerprint || s.secondaryFingerprint === fingerprint);
   }
 
   countSignalsInWindow(windowKey) {
     return this.signalsData.signals.filter((s) => s.windowKey === windowKey).length;
+  }
+
+  countSignalsForStrategyDay(tradingDay, strategy) {
+    return this.signalsData.signals.filter((s) => s.tradingDay === tradingDay && s.strategy === strategy).length;
   }
 
   getOpenSignals() {
@@ -248,8 +256,9 @@ class Database {
 
   listSignals(limit = 50, { concept = null } = {}) {
     let list = this.signalsData.signals;
-    if (concept === 'SMC') list = list.filter((s) => s.strategy === 'SMC_CONTINUATION');
+    if (concept === 'SMC') list = list.filter((s) => s.strategy === 'SMC_CONTINUATION' || s.concept === 'ICT_SMC');
     else if (concept === 'ICT') list = list.filter((s) => s.strategy !== 'SMC_CONTINUATION');
+    else if (concept === 'ICT_SMC') list = list.filter((s) => s.concept === 'ICT_SMC');
     return [...list]
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit)
@@ -345,6 +354,7 @@ class Database {
       last_error: null,
       created_at: now,
     });
+    this.pruneHistory();
     this.touchSignals();
     return true;
   }
@@ -364,6 +374,12 @@ class Database {
     row.sent_at = now;
     row.telegram_message_id = telegramMessageId ?? null;
     row.attempts += 1;
+    // Keep signals.json lightweight for 24/7 cloud hosting: prune old SENT entries only.
+    const sentRows = this.signalsData.outbox.filter((o) => o.status === 'SENT');
+    if (sentRows.length > MAX_SENT_OUTBOX) {
+      const dropIds = new Set(sentRows.slice(0, sentRows.length - MAX_SENT_OUTBOX).map((o) => o.id));
+      this.signalsData.outbox = this.signalsData.outbox.filter((o) => !dropIds.has(o.id));
+    }
     this.touchSignals();
   }
 
@@ -375,6 +391,33 @@ class Database {
     row.next_attempt_at = nextAttemptAt;
     row.last_error = String(lastError || '').slice(0, 500);
     this.touchSignals();
+  }
+
+  /** Retains open/pending-delivery signals and bounded terminal/outbox history. */
+  pruneHistory() {
+    const terminal = new Set(['COMPLETED', 'STOPPED', 'CLOSED_BE', 'INVALIDATED', 'EXPIRED']);
+    const pendingSignalIds = new Set(
+      this.signalsData.outbox.filter((o) => o.status === 'PENDING' && o.signal_id).map((o) => o.signal_id)
+    );
+    const closed = this.signalsData.signals
+      .filter((s) => terminal.has(s.status))
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const keepClosed = new Set(closed.slice(0, MAX_RETAINED_CLOSED_SIGNALS).map((s) => s.id));
+    const keepIds = new Set(
+      this.signalsData.signals
+        .filter((s) => !terminal.has(s.status) || keepClosed.has(s.id) || pendingSignalIds.has(s.id))
+        .map((s) => s.id)
+    );
+    this.signalsData.signals = this.signalsData.signals.filter((s) => keepIds.has(s.id));
+    this.signalsData.events = this.signalsData.events.filter((e) => keepIds.has(e.signalId));
+
+    const pending = this.signalsData.outbox.filter((o) => o.status === 'PENDING');
+    const history = this.signalsData.outbox
+      .filter((o) => o.status !== 'PENDING' && (o.signal_id == null || keepIds.has(o.signal_id)))
+      .sort((a, b) => b.id - a.id)
+      .slice(0, MAX_RETAINED_NON_PENDING_OUTBOX);
+    const keepOutboxIds = new Set([...pending, ...history].map((o) => o.id));
+    this.signalsData.outbox = this.signalsData.outbox.filter((o) => keepOutboxIds.has(o.id));
   }
 
   countOutboxByStatus() {
@@ -459,8 +502,9 @@ class Database {
       };
     };
 
-    const ictList = all.filter((s) => s.strategy !== 'SMC_CONTINUATION');
-    const smcList = all.filter((s) => s.strategy === 'SMC_CONTINUATION');
+    const ictList = all.filter((s) => s.strategy !== 'SMC_CONTINUATION' && s.concept !== 'ICT_SMC');
+    const smcList = all.filter((s) => s.strategy === 'SMC_CONTINUATION' && s.concept !== 'ICT_SMC');
+    const mergedList = all.filter((s) => s.concept === 'ICT_SMC');
 
     return {
       storage: this.memory ? 'memory' : 'json',
@@ -477,7 +521,7 @@ class Database {
       tp2Hits: all.filter((s) => s.tp2Hit).length,
       tp3Hits: all.filter((s) => s.tp3Hit).length,
       byStatus,
-      byConcept: { ICT: summarize(ictList), SMC: summarize(smcList) },
+      byConcept: { ICT: summarize(ictList), SMC: summarize(smcList), ICT_SMC: summarize(mergedList) },
       outbox: this.countOutboxByStatus(),
     };
   }

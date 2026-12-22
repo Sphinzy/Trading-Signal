@@ -74,8 +74,12 @@ npm start
 |---|---|---|---|
 | `PORT` | No | `3000` | HTTP health/admin port (`SERVER_PORT` also honored) |
 | `ENABLE_ICT` | No | `true` | Run the ICT engine (`[ICT]` Telegram tag) |
-| `ENABLE_SMC` | No | `true` | Run the SMC Continuation engine (`[SMC]` Telegram tag) |
-| `CHECK_INTERVAL_MINUTES` | No | `1` | Scheduler tick interval (`1`–`5` min). Default `1` tracks open trades & retries late bars every minute, and scans ICT + SMC on every closed 5-minute candle. Set `5` to tick strictly every 5 minutes. |
+| `ENABLE_SMC` | No | `true` | Run the SMC Continuation engine (`[SMC]` Telegram tag; merged as `[ICT + SMC]` when both agree) |
+| `ENTRY_TIMEFRAME` | No | `M5` | Enforced to `M5` only (`M1` is reserved for open-signal SL/TP tracking and never generates entries) |
+| `CHECK_INTERVAL_MINUTES` | No | `1` | Market monitoring interval (`1`–`5` min). Default `1` refreshes `H4`, `H1`, `M15`, `M5` and logs status every 60 seconds; entry confirmation executes once per completed `M5` candle. |
+| `HEARTBEAT_ENABLED` | No | `false` | Send periodic `XAUUSD BOT STATUS` heartbeat messages to Telegram |
+| `HEARTBEAT_INTERVAL_MINUTES` | No | `60` | Heartbeat frequency in minutes (`1`–`1440`) |
+| `HEARTBEAT_SEND_ON_START` | No | `false` | Send a heartbeat on the first completed scan after startup |
 | `TELEGRAM_BOT_TOKEN` | When `DRY_RUN=false` | — | Dedicated Telegram bot token |
 | `TELEGRAM_CHAT_ID` | When `DRY_RUN=false` | — | Target channel/chat ID |
 | `WEBHOOK_SECRET` | Recommended | — | Shared secret for `x-admin-secret` header on `/stats`, `/signals`, `/admin/*` |
@@ -121,10 +125,11 @@ Maintain upcoming high-impact USD events (NFP, CPI, FOMC, PPI, Retail Sales) in 
 ## HTTP Endpoints
 
 - `GET /` — quick status JSON (compatible with legacy SMC uptime checks).
-- `GET /health` — liveness, enabled concepts (`ict`/`smc`), uptime, market-closed flag, and candle freshness ages per timeframe.
-- `GET /ready` — `200` when SQLite is healthy and at least one enabled engine's feeds are fresh (or the market is closed); `503` otherwise.
-- `GET /stats` — performance summary including `byConcept` (`ICT` / `SMC`) breakdown (requires header `x-admin-secret: <WEBHOOK_SECRET>`).
-- `GET /signals?limit=25&concept=ICT|SMC` — recent signals and lifecycle events (requires `x-admin-secret`).
+- `GET /status` — current `XAUUSD BOT STATUS` snapshot (`overallBias`, `h4Trend`, `h1Trend`, `m15Liquidity`, `m5Entry`, `lastScanAt`, `nextScanAt`).
+- `GET /health` — liveness, enabled concepts (`ict`/`smc`), uptime, market-closed flag, heartbeat config, and candle freshness ages per timeframe.
+- `GET /ready` — `200` when storage is healthy and at least one enabled engine's feeds are fresh (or the market is closed); `503` otherwise.
+- `GET /stats` — performance summary including `byConcept` (`ICT` / `SMC` / `ICT_SMC`) breakdown (requires header `x-admin-secret: <WEBHOOK_SECRET>`).
+- `GET /signals?limit=25&concept=ICT|SMC|ICT_SMC` — recent signals and lifecycle events (requires `x-admin-secret`).
 - `POST /admin/test-telegram` — sends a connectivity check showing `ICT` and `SMC` status (requires `x-admin-secret`).
 - `POST /test-telegram/:secret` — same connectivity test using the path secret (compatible with legacy SMC route).
 - `POST /tv-webhook/:secret` — TradingView webhook forwarding alerts tagged `[SMC • WEBHOOK]`.

@@ -110,7 +110,19 @@ test('SmcRunner creates [SMC] signal, deduplicates, isolates ICT daily stats, an
   });
 
   try {
-    const runner = new SmcRunner({ db, config: defaults, market: MARKET });
+    const strictRunner = new SmcRunner({
+      db,
+      config: defaults,
+      market: MARKET,
+      newsFilter: { check: () => ({ blocked: false, available: true }) },
+    });
+    const strictResult = strictRunner.evaluate({ h1, m15, m5, asOfMs });
+    assert.equal(strictResult.created, null);
+    assert.match(strictResult.reason, /RR_BELOW_MINIMUM/);
+
+    const smcConfig = structuredClone(defaults);
+    smcConfig.risk.rrCheckTarget = 'FINAL';
+    const runner = new SmcRunner({ db, config: smcConfig, market: MARKET, newsFilter: { check: () => ({ blocked: false, available: true }) } });
     const r1 = runner.evaluate({ h1, m15, m5, asOfMs });
     assert.ok(r1.created);
     assert.equal(r1.created.strategy, 'SMC_CONTINUATION');
@@ -135,8 +147,10 @@ test('SmcRunner creates [SMC] signal, deduplicates, isolates ICT daily stats, an
     // Flush outbox and verify clear [SMC] labels on both entry and SL update
     await new NotificationManager({ db, bot }).flush();
     assert.equal(sent.length, 2);
-    assert.match(sent[0].text, /\[SMC\] BUY SIGNAL — XAUUSD/);
-    assert.match(sent[0].text, /Concept: <b>SMC<\/b>/);
+    assert.match(sent[0].text, /\[SMC\] XAUUSD — BUY SIGNAL/);
+    assert.match(sent[0].text, /<b>Strategy:<\/b> SMC Continuation/);
+    assert.match(sent[0].text, /<b>Entry Timeframe:<\/b> M5/);
+    assert.match(sent[0].text, /<b>Liquidity Timeframe:<\/b> M15/);
     assert.match(sent[1].text, /\[SMC\] STOP LOSS REACHED/);
     assert.equal(sent[1].reply_to_message_id, 901);
 
@@ -161,7 +175,9 @@ test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC
     const cm = new CandleManager({ marketData: new MarketData(mock, { sleep: async () => {}, maxRetries: 0 }), strategy: defaults, now: () => now });
     // Lower min history check by passing exact health-valid series via smcRequiredTfs = []
     const sm = new SignalManager({ db: db1, config: defaults, market: MARKET });
-    const runner = new SmcRunner({ db: db1, config: defaults, market: MARKET });
+    const smcConfig = structuredClone(defaults);
+    smcConfig.risk.rrCheckTarget = 'FINAL';
+    const runner = new SmcRunner({ db: db1, config: smcConfig, market: MARKET, newsFilter: { check: () => ({ blocked: false, available: true }) } });
     const sched = new Scheduler({
       candleManager: cm, signalManager: sm, smcRunner: runner,
       notifier: new NotificationManager({ db: db1, bot: new TelegramBot({ dryRun: true }) }),
@@ -185,7 +201,7 @@ test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC
     const mock = new MockProvider(ict.candlesByTf); // no H1
     const cm = new CandleManager({ marketData: new MarketData(mock, { sleep: async () => {}, maxRetries: 0 }), strategy: defaults, now: () => now });
     const sm = new SignalManager({ db: db2, config: defaults, market: MARKET });
-    const runner = new SmcRunner({ db: db2, config: defaults, market: MARKET });
+    const runner = new SmcRunner({ db: db2, config: defaults, market: MARKET, newsFilter: { check: () => ({ blocked: false, available: true }) } });
     const sched = new Scheduler({
       candleManager: cm, signalManager: sm, smcRunner: runner,
       notifier: new NotificationManager({ db: db2, bot: new TelegramBot({ dryRun: true }) }),
@@ -202,13 +218,69 @@ test('Scheduler runs ICT and SMC independently: missing D1/H4 does not block SMC
   }
 });
 
-test('HTTP server exposes /, /tv-webhook/:secret ([SMC • WEBHOOK]), and /test-telegram/:secret', async () => {
+test('ICT + SMC coordination: agreement merges into one [ICT + SMC] signal; conflict rejects both', async () => {
+  const { analyzeContext } = require('../../src/ict/ict-engine');
+  const { StrategyManager } = require('../../src/strategies/strategy-manager');
+  const { smcFingerprint } = require('../../src/smc/smc-runner');
+
+  const ict = buildBullishCEMScenario();
+  const ctx = analyzeContext(ict.candlesByTf, { asOfMs: ict.asOfMs, config: defaults });
+  const stratOut = new StrategyManager().evaluate(ctx, defaults);
+
+  // 1) Agreement: BUY + BUY -> single merged signal tagged [ICT + SMC], no duplicate
+  const db1 = await Database.open(':memory:');
+  try {
+    const sm1 = new SignalManager({ db: db1, config: defaults, market: MARKET });
+    const smcBuy = { signal: 'BUY', symbol: 'XAUUSD', entry: 2342, sweepTime: '2026-12-16T08:00:00Z', retestTime: '2026-12-16T08:10:00Z' };
+    const fp = smcFingerprint(smcBuy);
+    const out = sm1.processStrategyOutput({ ctx, strategyOutput: stratOut, smcSignal: smcBuy, smcFingerprint: fp });
+    assert.equal(out.created.length, 1);
+    assert.equal(out.smcConsumed, true);
+    assert.equal(out.created[0].concept, 'ICT_SMC');
+    assert.equal(db1.hasFingerprint(fp), true, 'SMC fingerprint must be recorded to block duplicate emit');
+    assert.equal(db1.getSummaryStats().byConcept.ICT_SMC.totalSignals, 1);
+    const sent = [];
+    await new NotificationManager({
+      db: db1,
+      bot: { sendMessage: async (text) => { sent.push(text); return { ok: true, messageId: 1 }; } },
+    }).flush();
+    assert.match(sent[0], /\[ICT \+ SMC\] XAUUSD — BUY SIGNAL/);
+    assert.match(sent[0], /<b>Strategy:<\/b> ICT \+ SMC/);
+  } finally {
+    db1.close();
+  }
+
+  // 2) Conflict: ICT BUY vs SMC SELL -> rejected
+  const db2 = await Database.open(':memory:');
+  try {
+    const sm2 = new SignalManager({ db: db2, config: defaults, market: MARKET });
+    const smcSell = { signal: 'SELL', symbol: 'XAUUSD', entry: 2342, sweepTime: '2026-12-16T08:00:00Z', retestTime: '2026-12-16T08:10:00Z' };
+    const out = sm2.processStrategyOutput({ ctx, strategyOutput: stratOut, smcSignal: smcSell });
+    assert.equal(out.created.length, 0);
+    assert.equal(out.smcConsumed, true);
+    assert.ok(out.rejected[0].reasons.includes('CONFLICTING_ICT_SMC_SIGNALS'));
+  } finally {
+    db2.close();
+  }
+
+  // 3) H4 + H1 conflict in SMC engine -> NEUTRAL (no trade)
+  const smc = buildBullishSMCSeries();
+  const bearH4 = smc.h1.map((c) => ({ ...c, open: 4700 - c.open, close: 4700 - c.close, high: 4700 - c.low, low: 4700 - c.high }));
+  const conflictRes = analyzeSMC({ h4: bearH4, h1: smc.h1, m15: smc.m15, m5: smc.m5, requireH4: true });
+  assert.equal(conflictRes.signal, null);
+  assert.equal(conflictRes.bias, 'NEUTRAL');
+  assert.equal(conflictRes.reason, 'H4_H1_CONFLICT');
+});
+
+test('HTTP server exposes /, /status, /tv-webhook/:secret ([SMC • WEBHOOK]), and /test-telegram/:secret', async () => {
   const db = await Database.open(':memory:');
   const sent = [];
   const bot = { sendMessage: async (text) => { sent.push(text); return { ok: true, messageId: 1, dryRun: true }; } };
   const cm = { health: {}, isTradable: () => ({ ok: true, reasons: [] }) };
   const app = createHttpApp({
-    db, candleManager: cm, scheduler: {}, telegramBot: bot, config: defaults,
+    db, candleManager: cm,
+    scheduler: { lastStatus: { botState: 'ONLINE', overallBias: 'BULLISH', h4Trend: 'BULLISH', h1Trend: 'BULLISH', m15Liquidity: 'Waiting for sweep', m5Entry: 'Waiting for FVG retest' } },
+    telegramBot: bot, config: defaults,
     webhookSecret: 'sec123', concepts: { ict: true, smc: true },
   });
   const server = await new Promise((resolve) => {
@@ -219,6 +291,12 @@ test('HTTP server exposes /, /tv-webhook/:secret ([SMC • WEBHOOK]), and /test-
     const root = await (await fetch(`${base}/`)).json();
     assert.equal(root.success, true);
     assert.deepEqual(root.concepts, { ict: true, smc: true });
+
+    const statusRes = await (await fetch(`${base}/status`)).json();
+    assert.equal(statusRes.ok, true);
+    assert.equal(statusRes.overallBias, 'BULLISH');
+    assert.equal(statusRes.entryTimeframe, 'M5');
+    assert.equal(statusRes.liquidityTimeframe, 'M15');
 
     const badAuth = await fetch(`${base}/tv-webhook/wrong`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(badAuth.status, 401);

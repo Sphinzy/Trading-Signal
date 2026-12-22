@@ -9,6 +9,7 @@
  */
 module.exports = {
   symbol: 'XAUUSD',
+  entryTimeframe: 'M5', // M5 is the enforced entry confirmation timeframe (M1 is never used for entries)
 
   // Number of completed candles kept for analysis per timeframe [I]
   windows: { M1: 240, M5: 400, M15: 400, H1: 200, H4: 300, D1: 150 },
@@ -23,6 +24,7 @@ module.exports = {
   swings: {
     D1: { left: 2, right: 2 },
     H4: { left: 3, right: 3 },
+    H1: { left: 3, right: 3 },
     M15: { left: 3, right: 3 },
     M5: { left: 2, right: 2 },
     M1: { left: 2, right: 2 },
@@ -49,12 +51,12 @@ module.exports = {
     eqMinBarsApart: 5,
     minPenetration: 0, // USD beyond level for a sweep [I]
     reclaimBars: 1, // extra candles allowed to close back inside [I]
-    sweepTimeframe: 'M5', // A3 [I]
-    sweepPoolSources: ['PWL', 'PWH', 'PDL', 'PDH', 'D1_SWING', 'H4_SWING', 'H4_EQ', 'M15_EQ', 'M15_SWING', 'ASIAN', 'LONDON'],
-    dolSources: ['PWH', 'PWL', 'PDH', 'PDL', 'D1_SWING', 'H4_SWING', 'H4_EQ', 'M15_EQ', 'H4_RANGE'],
+    sweepTimeframe: 'M15', // M15 identifies liquidity sweeps and stop hunts
+    sweepPoolSources: ['PWL', 'PWH', 'PDL', 'PDH', 'D1_SWING', 'H4_SWING', 'H4_EQ', 'H1_SWING', 'M15_EQ', 'M15_SWING', 'ASIAN', 'LONDON'],
+    dolSources: ['PWH', 'PWL', 'PDH', 'PDL', 'D1_SWING', 'H4_SWING', 'H4_EQ', 'H1_SWING', 'M15_EQ', 'H4_RANGE'],
     weights: {
       PWH: 5, PWL: 5, D1_SWING: 4, PDH: 4, PDL: 4, H4_EQ: 4, H4_RANGE: 4,
-      H4_SWING: 3, M15_EQ: 2, ASIAN: 2, LONDON: 2, M15_SWING: 1, LEG_HIGH: 1, LEG_LOW: 1, IRL_FVG: 1,
+      H4_SWING: 3, H1_SWING: 2, M15_EQ: 2, ASIAN: 2, LONDON: 2, M15_SWING: 1, LEG_HIGH: 1, LEG_LOW: 1, IRL_FVG: 1,
     },
     dolTieATR: 0.3,
   },
@@ -79,7 +81,7 @@ module.exports = {
   },
 
   bias: {
-    allowModerateBias: true, // A10 [I]
+    allowModerateBias: true, // allow directional bias when one of H4/H1 is UNDEFINED
   },
 
   sessions: {
@@ -150,6 +152,12 @@ module.exports = {
     staleExtraMinutes: { M1: 2, M5: 2, M15: 2, H1: 5, H4: 10, D1: 10 },
     maxGapBars: 2,
     outlierATR: 10,
+  },
+
+  heartbeat: {
+    enabled: false,
+    intervalMinutes: 60, // configurable Telegram status frequency (1..1440 min)
+    sendOnStart: false,
   },
 
   scoring: {

@@ -25,6 +25,7 @@ function formatTimestamp(ms, displayTz) {
 }
 
 function conceptTag(sig) {
+  if (sig?.concept === 'ICT_SMC') return 'ICT + SMC';
   return sig?.strategy === 'SMC_CONTINUATION' ? 'SMC' : 'ICT';
 }
 
@@ -34,13 +35,16 @@ function formatSessionWindow(sig) {
   return `${sig.sessionLabel} (${start}–${end} NY)`;
 }
 
-/** Formats the main BUY / SELL signal message in Telegram HTML parse mode. */
+/** Formats the main ICT (or agreed ICT + SMC) BUY / SELL signal message in Telegram HTML parse mode. */
 function formatSignalMessage(sig, { decimals = 2, displayTz = 'Asia/Bangkok' } = {}) {
   const isBuy = sig.direction === 'BUY';
   const dot = isBuy ? '🟢' : '🔴';
+  const tag = conceptTag(sig);
+  const strategyText = tag === 'ICT + SMC' ? `ICT + SMC (${sig.strategyLabel})` : sig.strategyLabel;
   const zoneStr = isBuy
     ? `${fmtPrice(sig.zoneBottom, decimals)} – ${fmtPrice(sig.zoneTop, decimals)}`
     : `${fmtPrice(sig.zoneTop, decimals)} – ${fmtPrice(sig.zoneBottom, decimals)}`;
+  const liqTf = sig.liquidityTimeframe || 'M15';
 
   const tpLines = [];
   const tps = [
@@ -58,12 +62,18 @@ function formatSignalMessage(sig, { decimals = 2, displayTz = 'Asia/Bangkok' } =
 
   const checkLines = (sig.checklist || []).map((c) => `${c.ok ? '✅' : '❌'} ${escapeHtml(c.text)}`);
   const statusText = sig.status === 'TRIGGERED' ? 'TRIGGERED — entry reached' : 'ACTIVE — awaiting entry';
+  const biasLine = sig.h4Bias && sig.h1Bias && (sig.h4Bias !== 'UNDEFINED' || sig.h1Bias !== 'UNDEFINED')
+    ? `${sig.bias} (H4: ${sig.h4Bias} | H1: ${sig.h1Bias})`
+    : sig.bias;
+
   const lines = [
-    `${dot} <b>[ICT] ${sig.direction} SIGNAL — ${escapeHtml(sig.symbol)}</b>`,
+    `${dot} <b>[${tag}] ${escapeHtml(sig.symbol)} — ${sig.direction} SIGNAL</b>`,
     `🆔 <code>${escapeHtml(sig.id)}</code>`,
     '',
-    '🏷️ Concept: <b>ICT</b> (Inner Circle Trader)',
-    `📊 Strategy: ${escapeHtml(sig.strategyLabel)}`,
+    `<b>Strategy:</b> ${escapeHtml(strategyText)}`,
+    `<b>Overall Bias:</b> ${escapeHtml(biasLine)}`,
+    `<b>Entry Timeframe:</b> ${escapeHtml(sig.timeframe)}`,
+    `<b>Liquidity Timeframe:</b> ${escapeHtml(liqTf)}`,
     `⏰ Session: ${escapeHtml(formatSessionWindow(sig))}`,
     `🕒 ${escapeHtml(formatTimestamp(sig.createdAt, displayTz))}`,
     '',
@@ -74,7 +84,7 @@ function formatSignalMessage(sig, { decimals = 2, displayTz = 'Asia/Bangkok' } =
     ...tpLines,
     `<i>RR measured conservatively from ${fmtPrice(sig.entryRef, decimals)} (proximal edge incl. spread); risk ${fmtPrice(sig.riskDist, decimals)}.</i>`,
     '',
-    '<b>ICT Confirmation:</b>',
+    '<b>Confirmations:</b>',
     ...checkLines,
     '',
     `Signal Quality: <b>${escapeHtml(sig.quality)} (${sig.score}/100)</b>*`,
@@ -97,32 +107,66 @@ function formatSignalMessage(sig, { decimals = 2, displayTz = 'Asia/Bangkok' } =
 /** Formats an automatic SMC Continuation signal in Telegram HTML parse mode. */
 function formatSmcSignalMessage(sig, { decimals = 2, displayTz = 'Asia/Bangkok' } = {}) {
   const dot = sig.direction === 'BUY' ? '🟢' : '🔴';
-  return [
-    `${dot} <b>[SMC] ${sig.direction} SIGNAL — ${escapeHtml(sig.symbol)}</b>`,
+  const biasLine = sig.h4Bias && sig.h4Bias !== 'UNDEFINED'
+    ? `${sig.bias} (H4: ${sig.h4Bias} | H1: ${sig.h1Bias || sig.bias})`
+    : `${sig.bias} (H1: ${sig.h1Bias || sig.bias})`;
+  const sweepText = sig.sweepExtreme != null
+    ? `${sig.direction === 'BUY' ? 'SSL' : 'BSL'} Sweep @ ${fmtPrice(sig.sweepExtreme, decimals)} (M15)`
+    : `${sig.sweepLabel || 'Confirmed'} (M15)`;
+  const fvgText = `${sig.direction === 'BUY' ? 'Bullish' : 'Bearish'} ${sig.zoneType || 'FVG'} Retest (M5 Close)`;
+
+  const lines = [
+    `${dot} <b>[SMC] ${escapeHtml(sig.symbol)} — ${sig.direction} SIGNAL</b>`,
     `🆔 <code>${escapeHtml(sig.id)}</code>`,
     '',
-    '🏷️ Concept: <b>SMC</b> (Smart Money Concepts)',
-    `📊 Symbol: ${escapeHtml(sig.symbol)}`,
-    `⏱ Timeframe: ${escapeHtml(sig.timeframe)}`,
+    `<b>Strategy:</b> ${escapeHtml(sig.strategyLabel || 'SMC Continuation')}`,
+    `<b>Overall Bias:</b> ${escapeHtml(biasLine)}`,
+    `<b>Entry Timeframe:</b> ${escapeHtml(sig.timeframe || 'M5')}`,
+    `<b>Liquidity Timeframe:</b> ${escapeHtml(sig.liquidityTimeframe || 'M15')}`,
     `🕒 ${escapeHtml(formatTimestamp(sig.createdAt, displayTz))}`,
     '',
     '━━━━━━━━━━━━━━━━',
-    `💰 <b>ENTRY:</b> ${fmtPrice(sig.entryRef, decimals)}`,
-    `🛑 <b>STOP LOSS:</b> ${fmtPrice(sig.sl, decimals)}`,
+    `💰 <b>Entry:</b> ${fmtPrice(sig.entryRef, decimals)}`,
+    `🛑 <b>Stop Loss:</b> ${fmtPrice(sig.sl, decimals)}`,
     '',
-    '🎯 <b>TAKE PROFIT</b>',
-    `• TP1: <b>${fmtPrice(sig.tp1, decimals)}</b> (1:1)`,
-    `• TP2: <b>${fmtPrice(sig.tp2, decimals)}</b> (2:1)`,
-    `• TP3: <b>${fmtPrice(sig.tp3, decimals)}</b> (3:1)`,
+    '🎯 <b>Take Profit:</b>',
+    `• TP1: <b>${fmtPrice(sig.tp1, decimals)}</b> — RR ${sig.rr1.toFixed(1)}:1`,
+    `• TP2: <b>${fmtPrice(sig.tp2, decimals)}</b> — RR ${sig.rr2.toFixed(1)}:1`,
+    `• TP3: <b>${fmtPrice(sig.tp3, decimals)}</b> — RR ${sig.rr3.toFixed(1)}:1`,
     '━━━━━━━━━━━━━━━━',
     '',
-    `📌 Strategy: ${escapeHtml(sig.strategyLabel || 'SMC Continuation')}`,
-    `📈 H1 Bias: ${escapeHtml(sig.bias)}`,
-    `💧 M15 Sweep: ${escapeHtml(sig.sweepLabel || 'Confirmed')}`,
-    '⚡ Confirmation: M5 FVG Retest (Candle Close)',
+    '<b>Confirmations:</b>',
+    `✅ Market Structure: ${escapeHtml(biasLine)}`,
+    `✅ Liquidity Sweep: ${escapeHtml(sweepText)}`,
+    `✅ FVG Confirmation: ${escapeHtml(fvgText)}`,
+  ];
+  if (sig.displacementConfirmed) lines.push('✅ Displacement confirmed');
+  if (sig.obConfluence) lines.push('✅ Order Block confluence');
+  lines.push('', '<i>⚠️ Informational signal only. Manage your own risk.</i>');
+  return lines.join('\n');
+}
+
+/** Formats the periodic Telegram heartbeat / status message (no secrets or server internals). */
+function formatHeartbeatMessage(status, { displayTz = 'Asia/Bangkok' } = {}) {
+  const sym = escapeHtml(status.symbol || 'XAUUSD');
+  const lastScan = status.lastScanAt ? formatTimestamp(status.lastScanAt, displayTz) : 'n/a';
+  const nextScan = status.nextScanAt ? formatTimestamp(status.nextScanAt, displayTz) : 'n/a';
+  const lines = [
+    `<b>${sym} BOT STATUS</b>`,
     '',
-    '<i>⚠️ Informational signal only. Manage your own risk.</i>',
-  ].join('\n');
+    `Bot: <b>${escapeHtml(status.botState || 'ONLINE')}</b>`,
+    `Overall Bias: <b>${escapeHtml(status.overallBias || 'NEUTRAL')}</b>`,
+    `H4 Trend: <b>${escapeHtml(status.h4Trend || 'UNDEFINED')}</b>`,
+    `H1 Trend: <b>${escapeHtml(status.h1Trend || 'UNDEFINED')}</b>`,
+    `M15 Liquidity: ${escapeHtml(status.m15Liquidity || 'Waiting for sweep')}`,
+    `M5 Entry: ${escapeHtml(status.m5Entry || 'Waiting for FVG retest')}`,
+    `Last Scan: ${escapeHtml(lastScan)}`,
+    `Next Scan: ${escapeHtml(nextScan)}`,
+  ];
+  if (status.price != null && Number.isFinite(status.price)) {
+    lines.splice(3, 0, `Price: ${fmtPrice(status.price, status.decimals ?? 2)}`);
+  }
+  return lines.join('\n');
 }
 
 /** Formats a TradingView webhook payload tagged as SMC. */
@@ -213,6 +257,7 @@ module.exports = {
   formatSignalMessage,
   formatSmcSignalMessage,
   formatWebhookSmcMessage,
+  formatHeartbeatMessage,
   formatUpdateMessage,
   formatTimestamp,
 };

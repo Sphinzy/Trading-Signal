@@ -14,7 +14,11 @@ const envSchema = z.object({
   SERVER_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   ENABLE_ICT: boolFromEnv.default(true),
   ENABLE_SMC: boolFromEnv.default(true),
+  ENTRY_TIMEFRAME: z.enum(['M1', 'M5']).default('M5'),
   CHECK_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(5).default(1),
+  HEARTBEAT_ENABLED: boolFromEnv.default(false),
+  HEARTBEAT_INTERVAL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
+  HEARTBEAT_SEND_ON_START: boolFromEnv.default(false),
   NODE_ENV: z.string().default('development'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   TELEGRAM_BOT_TOKEN: z.string().default(''),
@@ -24,6 +28,8 @@ const envSchema = z.object({
   BIQUOTE_API_KEY: z.string().default(''),
   Biquote_api_key: z.string().default(''),
   BIQUOTE_BASE_URL: z.string().url().default('https://biquote.io'),
+  BIQUOTE_TIMEOUT_MS: z.coerce.number().int().min(3000).max(60_000).default(15_000),
+  MARKET_DATA_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
   TICKFEED_API_KEY: z.string().default(''),
   TICKFEED_BASE_URL: z.string().url().default('https://api.tickfeed.pro/v1'),
   SYMBOL: z.string().min(1).default('XAUUSD'),
@@ -60,6 +66,15 @@ function clone(o) {
   return JSON.parse(JSON.stringify(o));
 }
 
+function validateTelegramDelivery(env) {
+  if (env.DRY_RUN) return;
+  const missing = [
+    !String(env.TELEGRAM_BOT_TOKEN || '').trim() && 'TELEGRAM_BOT_TOKEN',
+    !String(env.TELEGRAM_CHAT_ID || '').trim() && 'TELEGRAM_CHAT_ID',
+  ].filter(Boolean);
+  if (missing.length) throw new Error(`DRY_RUN=false requires ${missing.join(' and ')}.`);
+}
+
 /**
  * Validates environment variables and builds the full runtime configuration.
  * Never logs secrets.
@@ -81,6 +96,13 @@ function loadConfig(rawEnv = process.env, overrides = {}) {
     env.BIQUOTE_API_KEY = env.Biquote_api_key;
   }
 
+  const warnings = [];
+  const requestedEntryTf = env.ENTRY_TIMEFRAME;
+  if (requestedEntryTf !== 'M5') {
+    warnings.push(`ENTRY_TIMEFRAME=${requestedEntryTf} overridden to M5 (M1 entry confirmation is disabled).`);
+    env.ENTRY_TIMEFRAME = 'M5';
+  }
+
   let strategy = clone(defaults);
   if (env.CONFIG_FILE) {
     const file = path.resolve(env.CONFIG_FILE);
@@ -90,14 +112,30 @@ function loadConfig(rawEnv = process.env, overrides = {}) {
   strategy = deepMerge(strategy, overrides);
 
   strategy.symbol = env.SYMBOL;
+  // Enforce M5-only entry confirmation and M15 liquidity sweeps.
+  strategy.entryTimeframe = 'M5';
+  if (strategy.completeEntry.mssTimeframe !== 'M5') {
+    warnings.push(`completeEntry.mssTimeframe=${strategy.completeEntry.mssTimeframe} overridden to M5.`);
+    strategy.completeEntry.mssTimeframe = 'M5';
+  }
+  if (strategy.silverBullet.timeframe !== 'M5') {
+    warnings.push(`silverBullet.timeframe=${strategy.silverBullet.timeframe} overridden to M5.`);
+    strategy.silverBullet.timeframe = 'M5';
+  }
   strategy.risk.riskPercent = env.RISK_PERCENT;
   strategy.filters.newsFailMode = env.NEWS_FAIL_MODE;
+  strategy.heartbeat = {
+    enabled: env.HEARTBEAT_ENABLED,
+    intervalMinutes: env.HEARTBEAT_INTERVAL_MINUTES,
+    sendOnStart: env.HEARTBEAT_SEND_ON_START,
+  };
 
   validateStrategy(strategy);
 
   return {
     env,
     strategy,
+    warnings,
     market: {
       symbol: env.SYMBOL,
       providerSymbol: env.PROVIDER_SYMBOL,
@@ -122,8 +160,9 @@ function validateStrategy(s) {
       errors.push(`sessions.list.${name} start/end must be HH:MM`);
     }
   }
+  if (s.entryTimeframe !== 'M5') errors.push('entryTimeframe must be M5 (M1 entries are disabled)');
   if (!(s.ote.low < s.ote.ideal && s.ote.ideal < s.ote.high)) errors.push('ote levels must be ordered low < ideal < high');
   if (errors.length) throw new Error(`Invalid strategy configuration: ${errors.join('; ')}`);
 }
 
-module.exports = { loadConfig, deepMerge, validateStrategy, defaults };
+module.exports = { loadConfig, deepMerge, validateStrategy, validateTelegramDelivery, defaults };

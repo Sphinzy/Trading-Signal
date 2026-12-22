@@ -56,7 +56,8 @@ function validateCandidate({
     fail('G3', isBuy ? 'ABOVE_LEG_EQ' : 'BELOW_LEG_EQ');
   }
 
-  // G4 & G5: Sweep + MSS + Displacement (Silver Bullet replaces G4/G5 with displacement FVG in window)
+  // G4 & G5: M5-only entry confirmation + Sweep + MSS + Displacement
+  if (candidate.timeframe !== 'M5') fail('G5', 'NON_M5_ENTRY_BLOCKED');
   if (candidate.strategy === 'COMPLETE_ENTRY') {
     if (!candidate.sweep || candidate.sweep.side !== (isBuy ? 'SSL' : 'BSL')) fail('G4', 'NO_QUALIFYING_SWEEP');
     if (!candidate.mss || candidate.mss.type !== 'MSS' || !candidate.displacement?.valid) fail('G5', 'NO_MSS_OR_DISPLACEMENT');
@@ -91,9 +92,11 @@ function validateCandidate({
 
   // G11: Spread & volatility spike
   if (spread > config.filters.maxSpread) fail('G11', 'SPREAD_TOO_WIDE');
-  const m5 = ctx.candlesByTf.M5 || [];
-  const lastM5 = m5[m5.length - 1];
-  if (lastM5 && ctx.atr.M5 > 0 && range(lastM5) > config.filters.volatilitySpikeATR * ctx.atr.M5) {
+  const entryTf = candidate.timeframe || 'M5';
+  const entryBars = ctx.candlesByTf[entryTf] || ctx.candlesByTf.M5 || [];
+  const lastEntry = entryBars[entryBars.length - 1];
+  const entryAtr = ctx.atr[entryTf] || ctx.atr.M5;
+  if (lastEntry && entryAtr > 0 && range(lastEntry) > config.filters.volatilitySpikeATR * entryAtr) {
     fail('G11', 'VOLATILITY_SPIKE');
   }
 
@@ -135,14 +138,17 @@ function validateCandidate({
 function buildChecklist({ candidate }) {
   const isBuy = candidate.direction === 'BUY';
   const items = [];
+  const biasDetail = candidate.bias.source === 'H4_H1'
+    ? (candidate.bias.strength === 'STRONG' ? 'H4 + H1' : `H4:${candidate.bias.h4} H1:${candidate.bias.h1}`)
+    : (candidate.bias.strength === 'STRONG' ? 'D1 + H4' : 'H4');
   items.push({
     ok: true,
-    text: `${isBuy ? 'Bullish' : 'Bearish'} HTF Bias (${candidate.bias.strength === 'STRONG' ? 'D1 + H4' : 'H4'})`,
+    text: `${isBuy ? 'Bullish' : 'Bearish'} Overall Bias (${biasDetail})`,
   });
   if (candidate.sweep) {
     items.push({
       ok: true,
-      text: `${candidate.sweep.side} Sweep (${candidate.sweep.label} ${candidate.sweep.extreme.toFixed(2)})`,
+      text: `${candidate.sweep.side} Sweep (${candidate.sweep.tf} · ${candidate.sweep.label} ${candidate.sweep.extreme.toFixed(2)})`,
     });
   }
   if (candidate.strategy === 'COMPLETE_ENTRY') {
@@ -150,6 +156,9 @@ function buildChecklist({ candidate }) {
   }
   items.push({ ok: true, text: `Displacement (${candidate.displacement.strength.toFixed(1)}× ATR)` });
   items.push({ ok: true, text: `${isBuy ? 'Bullish' : 'Bearish'} ${candidate.entryZone.displayType} (${candidate.entryZone.tf})` });
+  if (candidate.obConfluence && candidate.entryZone.type !== 'OB' && candidate.entryZone.type !== 'OB_FVG') {
+    items.push({ ok: true, text: 'Order Block confluence' });
+  }
   const pct = Math.round((candidate.h4Location?.pctCe ?? 0.5) * 100);
   const oteTag = candidate.oteEval?.overlaps ? (candidate.oteEval.containsIdeal ? ' · OTE 70.5%' : ' · OTE') : '';
   items.push({ ok: true, text: `${isBuy ? 'Discount' : 'Premium'} Zone (H4 ${pct}%)${oteTag}` });
